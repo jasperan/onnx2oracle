@@ -12,6 +12,7 @@ Run with: pytest tests/test_pipeline.py -v -m slow
 """
 
 import dataclasses
+import json
 import logging
 import tempfile
 from pathlib import Path
@@ -24,6 +25,7 @@ import pytest
 from onnx import TensorProto, compose, helper, numpy_helper
 
 import onnx2oracle.pipeline as pipeline
+from onnx2oracle.loader import build_metadata_json
 from onnx2oracle.pipeline import (
     _core_hidden_state,
     _external_data_locations,
@@ -782,6 +784,27 @@ def test_build_reranker_checks_that_the_graph_returns_a_scalar(monkeypatch, tiny
 
     with pytest.raises(ValueError, match=r"returned shape \(1,\), expected a scalar logit"):
         build_reranker(_tiny_reranker_spec(tiny_repo), use_cache=False)
+
+
+# --- The Oracle metadata describes the graphs the builders emit --------------------------
+
+
+def test_embedding_metadata_names_the_input_and_output_of_the_built_graph(serve_core_from_disk, tiny_repo):
+    """``LOAD_ONNX_MODEL`` finds the graph's tensors by the names in the metadata JSON (loader.py)."""
+    serve_core_from_disk(_tiny_embedding_core(_tiny_table(_TINY_HIDDEN)))
+    graph = onnx.load_from_string(build_augmented(_tiny_embedding_spec(tiny_repo), use_cache=False)).graph
+    metadata = json.loads(build_metadata_json("embedding"))
+
+    assert [i.name for i in graph.input] == list(metadata["input"])
+    assert [o.name for o in graph.output] == [metadata["embeddingOutput"]]
+
+
+def test_reranker_metadata_names_the_inputs_and_output_of_the_built_graph(tiny_cross_encoder_scores, tiny_repo):
+    graph = onnx.load_from_string(build_reranker(_tiny_reranker_spec(tiny_repo), use_cache=False)).graph
+    metadata = json.loads(build_metadata_json("reranker"))
+
+    assert [i.name for i in graph.input] == list(metadata["input"])
+    assert [o.name for o in graph.output] == [metadata["regressionOutput"]]
 
 
 @pytest.fixture
