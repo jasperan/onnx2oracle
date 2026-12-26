@@ -33,7 +33,8 @@ dependencies = [
 
 [project.optional-dependencies]
 export = [
-  "torch>=2.2",
+  # 2.9 made torch.onnx.export default to the dynamo exporter; transformers.onnx needs the TorchScript one.
+  "torch>=2.2,<2.9",
 ]
 dev = [
   "pytest>=8.0",
