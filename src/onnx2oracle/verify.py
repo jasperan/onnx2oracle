@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -19,7 +19,7 @@ import oracledb
 from onnx2oracle._ident import validate_oracle_name
 from onnx2oracle.hub import Repo, detect
 from onnx2oracle.loader import RegisteredModel, find_model, list_models, spec_from_metadata
-from onnx2oracle.pipeline import reference_for, split_probes, transformer_for
+from onnx2oracle.pipeline import int8_cost, reference_for, split_probes, transformer_for
 from onnx2oracle.presets import EmbeddingSpec, ModelSpec, Task
 from onnx2oracle.reference import (
     MAX_SCORE_ERROR,
@@ -158,12 +158,7 @@ def verify_model(conn: oracledb.Connection, oracle_name: str, *, hf_cache: Path 
         reference = reference_for(spec, repo, transformer_for(spec, repo, Path(tmp)))
         parity = compare(promised, reference)
         known_limits = compare(other, reference) if other else None
-        fp32_cosine = None
-        if spec.precision == "int8":
-            full = replace(spec, precision="fp32")
-            with tempfile.TemporaryDirectory(prefix="onnx2oracle-") as second:
-                original = reference_for(full, repo, transformer_for(full, repo, Path(second)))
-                fp32_cosine = compare(promised, original).worst_cosine
+        fp32_cosine = int8_cost(spec, repo, reference, promised) if spec.precision == "int8" else None
     limit = MAX_VECTOR_ERROR if isinstance(spec, EmbeddingSpec) else MAX_SCORE_ERROR
     ok = parity.within(limit)
     return Verification(model, ok, parity, known_limits, fp32_cosine, _overrides(spec, hf_cache))

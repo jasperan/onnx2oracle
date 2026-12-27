@@ -1848,11 +1848,11 @@ export = [
 [package.metadata]
 requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
-    { name = "huggingface-hub", specifier = ">=0.23" },
+    { name = "huggingface-hub", specifier = ">=0.25" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnx", specifier = ">=1.17" },
     { name = "onnxruntime", specifier = ">=1.20" },
-    { name = "onnxruntime-extensions", specifier = ">=0.14" },
+    { name = "onnxruntime-extensions", specifier = ">=0.15" },
     { name = "oracledb", specifier = ">=2.5" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
@@ -1864,7 +1864,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'export'", specifier = ">=2.6" },
     { name = "transformers", marker = "extra == 'export'", specifier = ">=4.48" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.16" },
 ]
 provides-extras = ["export", "dev"]
 

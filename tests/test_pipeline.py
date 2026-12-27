@@ -117,6 +117,15 @@ def test_a_damaged_cache_entry_is_built_again(hub):
     assert build(spec).reused
 
 
+def test_an_int8_build_reports_what_it_costs_also_when_reused(hub):
+    hub.add("org/m", TOKENIZERS["wordpiece"])
+    spec = dataclasses.replace(detect("org/m").spec, precision="int8")
+    first, again = build(spec), build(spec)
+    assert 0.5 < first.fp32_cosine < 0.9999999
+    assert (again.fp32_cosine, again.reused) == (first.fp32_cosine, True)
+    assert build(detect("org/m").spec).fp32_cosine is None
+
+
 def test_a_build_is_reused_until_something_that_matters_changes(hub, monkeypatch):
     hub.add("org/m", TOKENIZERS["wordpiece"])
     spec = detect("org/m").spec

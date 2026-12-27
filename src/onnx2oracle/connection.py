@@ -91,14 +91,22 @@ class DSN:
         return f"{self.user}@{self.host}:{self.port}/{self.service}"
 
     def connect(self, tcp_connect_timeout: int = DEFAULT_CONNECT_TIMEOUT) -> oracledb.Connection:
-        """Open a python-oracledb connection to this DSN."""
+        """Open a python-oracledb connection to this DSN.
+
+        ``TNS_ADMIN`` names the directory of ``tnsnames.ora``. If it is an unzipped wallet, as Autonomous Database
+        asks for, ``ORACLE_WALLET_PASSWORD`` opens it.
+        """
         import oracledb
 
+        directory = os.environ.get("TNS_ADMIN")
         return oracledb.connect(
             user=self.user,
             password=self.password,
             dsn=self.to_oracle_dsn(),
             tcp_connect_timeout=tcp_connect_timeout,
+            config_dir=directory,
+            wallet_location=directory if directory and Path(directory, "ewallet.pem").is_file() else None,
+            wallet_password=os.environ.get("ORACLE_WALLET_PASSWORD"),
         )
 
 

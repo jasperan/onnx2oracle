@@ -157,3 +157,13 @@ PRESETS: dict[str, ModelSpec] = {
         approx_size_mb=289,
     ),
 }
+
+
+PROMPTS: dict[str, dict[str, str]] = {
+    "bge-small-en-v1.5": {"query": "Represent this sentence for searching relevant passages: "},
+    "bge-base-en-v1.5": {"query": "Represent this sentence for searching relevant passages: "},
+    "multilingual-e5-small": {"query": "query: ", "document": "passage: "},
+    "nomic-embed-text-v1": {"query": "search_query: ", "document": "search_document: "},
+}
+"""Text that a model card asks to put in front of queries and documents. The repositories of these models only say so in
+prose, so it cannot be detected."""

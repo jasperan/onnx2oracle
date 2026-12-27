@@ -160,3 +160,16 @@ def test_malformed_dsn_from_env_hides_password(monkeypatch, tmp_path):
     with pytest.raises(ValueError) as exc:
         resolve_dsn(cli_dsn=None, target=None, config_path=tmp_path / "nope.toml")
     assert "S3cr3t" not in str(exc.value)
+
+
+@pytest.mark.parametrize("wallet", [True, False])
+def test_a_wallet_in_tns_admin_is_used(monkeypatch, tmp_path, wallet):
+    seen = {}
+    monkeypatch.setattr("oracledb.connect", lambda **options: seen.update(options))
+    monkeypatch.setenv("TNS_ADMIN", str(tmp_path))
+    monkeypatch.setenv("ORACLE_WALLET_PASSWORD", "secret")
+    if wallet:
+        (tmp_path / "ewallet.pem").touch()
+    DSN.parse("admin/pw@mydb_high").connect()
+    assert (seen["dsn"], seen["config_dir"]) == ("mydb_high", str(tmp_path))
+    assert (seen["wallet_location"], seen["wallet_password"]) == (str(tmp_path) if wallet else None, "secret")

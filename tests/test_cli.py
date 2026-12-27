@@ -40,7 +40,7 @@ def run(*args: str, code: int = 0) -> str:
 def test_load_verify_list_embed_drop(db):
     output = run("load", "org/embedder", *DSN_ARGS)
     assert "8 dims, mean pooling, normalized, max 32 tokens, fp32" in output
-    assert "SELECT VECTOR_EMBEDDING(EMBEDDER USING text AS DATA)" in output
+    assert "SELECT VECTOR_EMBEDDING(EMBEDDER USING 'hello world' AS DATA) FROM dual" in output
     assert "matches the original model" in run("verify", "--name", "EMBEDDER", *DSN_ARGS)
     assert f"org/embedder@{COMMIT[:7]}" in run("list", *DSN_ARGS)
     records = json.loads(run("embed", "the cat", "paris", "--name", "EMBEDDER", "--json", *DSN_ARGS))
@@ -102,7 +102,7 @@ def test_share_weights_on_an_old_release_fails_before_building(db, monkeypatch):
 def test_verify_explains_what_the_compat_profile_covers(db, monkeypatch):
     FakeOracle(string_ops=False).install(monkeypatch)
     output = run("load", "org/embedder", *DSN_ARGS)
-    assert "compat tokenizer profile" in output and "other scripts do not" in output
+    assert "compat tokenizer" in output and "other scripts do not" in output
     output = run("verify", "--name", "EMBEDDER", *DSN_ARGS)
     assert "matches the original model" in output and "other scripts do not" in output
 
@@ -135,16 +135,36 @@ def test_inspect_shows_what_was_detected(db):
 def test_an_existing_model_is_left_alone_without_force(db):
     run("load", "org/embedder", *DSN_ARGS)
     before = db.models["EMBEDDER"]
-    assert "already registered" in run("load", "org/embedder", *DSN_ARGS)
+    assert "already registered with these settings" in run("load", "org/embedder", *DSN_ARGS)
     assert db.models["EMBEDDER"] is before
     run("load", "org/embedder", "--force", *DSN_ARGS)
     assert db.models["EMBEDDER"] is not before
 
 
-def test_a_model_of_the_other_kind_is_not_replaced_without_force(db):
+@pytest.mark.parametrize(
+    ("args", "difference"),
+    [
+        (["org/embedder", "--precision", "int8"], "precision is fp32, not int8"),
+        (
+            ["org/embedder", "--max-length", "16", "--pooling", "cls"],
+            "max tokens is 32, not 16; pooling is mean, not cls",
+        ),
+        (["org/ranker", "--name", "EMBEDDER"], "it is a model for embedding, not reranker"),
+    ],
+)
+def test_asking_for_something_else_under_a_taken_name_is_an_error(db, args, difference):
+    """Exiting with 0 would let a deployment believe that it got what it asked for."""
     run("load", "org/embedder", *DSN_ARGS)
-    output = run("load", "org/ranker", "--name", "EMBEDDER", *DSN_ARGS, code=1)
-    assert "already registered as embedding" in output
+    before = db.models["EMBEDDER"]
+    assert difference in run("load", *args, *DSN_ARGS, code=1)
+    assert db.models["EMBEDDER"] is before
+
+
+def test_list_fits_a_narrow_terminal(db, monkeypatch):
+    run("load", "org/embedder", *DSN_ARGS)
+    monkeypatch.setattr(cli.console, "_width", 60)
+    output = run("list", *DSN_ARGS)
+    assert f"  org/embedder@{COMMIT[:7]}" in output.splitlines()
 
 
 # --- Errors ----------------------------------------------------------------------------------------------------
@@ -154,6 +174,7 @@ def test_a_model_of_the_other_kind_is_not_replaced_without_force(db):
     ("args", "message"),
     [
         (["load", "nope"], "Unknown preset 'nope'"),
+        (["load", "bge-small-en-v15"], "Did you mean bge-small-en-v1.5?"),
         (["load", "org/missing"], "no config.json"),
         (["load", "org/embedder", "--precision", "fp16"], "--precision must be fp32 or int8"),
         (["load", "org/ranker", "--precision", "int8"], "rerankers are fp32 only"),
@@ -168,6 +189,7 @@ def test_a_model_of_the_other_kind_is_not_replaced_without_force(db):
 )
 def test_mistakes_get_a_message_not_a_traceback(db, args, message):
     result = runner.invoke(cli.app, [*args, *DSN_ARGS])
+    assert result.output.count("Error") == 1
     assert result.exit_code in (1, 2)
     assert message in result.output
     assert isinstance(result.exception, SystemExit)

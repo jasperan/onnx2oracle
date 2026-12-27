@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import logging
 import math
@@ -24,7 +25,7 @@ from onnx2oracle._ident import validate_oracle_name
 from onnx2oracle.cli_config import config_app
 from onnx2oracle.cli_docker import docker_app
 from onnx2oracle.connection import DSN, resolve_dsn
-from onnx2oracle.presets import PRESETS, EmbeddingSpec, ModelSpec, Pooling, Precision, RerankerSpec, Task
+from onnx2oracle.presets import PRESETS, PROMPTS, EmbeddingSpec, ModelSpec, Pooling, Precision, RerankerSpec, Task
 from onnx2oracle.terminal import check, console, errors, fail, inert, step
 
 app = typer.Typer(
@@ -45,7 +46,9 @@ NameOption = typer.Option(None, "--name", help="Model name in Oracle. Default: d
 PrecisionOption = typer.Option(
     "fp32", "--precision", help="fp32 (exact) or int8 (about a quarter of the size, faster)."
 )
-RevisionOption = typer.Option(None, "--revision", help="HuggingFace branch, tag or commit. Default: current main.")
+RevisionOption = typer.Option(
+    None, "--revision", help="HuggingFace branch, tag or commit. Default: the preset's pinned commit, else main."
+)
 CacheOption = typer.Option(None, "--cache-dir", help="HuggingFace download cache.")
 TargetOption = typer.Option(None, help="'local' for the Docker database. Wins over ORACLE_DSN and config.toml.")
 DsnOption = typer.Option(None, help="user/password@host:port/service, or user/password@tns_alias.")
@@ -91,7 +94,7 @@ def _dsn(dsn: str | None, target: str | None) -> DSN:
 @contextmanager
 def _database(dsn: DSN) -> Iterator[oracledb.Connection]:
     """A connection whose errors end the command with a message instead of a traceback."""
-    from onnx2oracle.loader import SharedWeightsError, TaskMismatchError
+    from onnx2oracle.loader import SharedWeightsError
     from onnx2oracle.verify import ModelNotFoundError
 
     try:
@@ -100,7 +103,7 @@ def _database(dsn: DSN) -> Iterator[oracledb.Connection]:
         fail(f"Could not connect to {dsn.display()}: {exc}")
     try:
         yield conn
-    except (ModelNotFoundError, TaskMismatchError, SharedWeightsError) as exc:
+    except (ModelNotFoundError, SharedWeightsError) as exc:
         fail(str(exc.args[0]))
     except oracledb.Error as exc:
         fail(_explain(exc))
@@ -111,8 +114,8 @@ def _database(dsn: DSN) -> Iterator[oracledb.Connection]:
 
 _HINTS = {
     "ORA-04036": "The model does not fit in PGA. Raise PGA_AGGREGATE_LIMIT, or use --precision int8.",
-    "ORA-22835": "VECTOR_EMBEDDING and PREDICTION take at most 4,000 bytes of text. Split long documents into chunks.",
-    "ORA-01461": "VECTOR_EMBEDDING and PREDICTION take at most 4,000 bytes of text. Split long documents into chunks.",
+    "ORA-22835": "A CLOB or column expression may hold at most 4,000 bytes. Split long documents into chunks.",
+    "ORA-01461": "A CLOB or column expression may hold at most 4,000 bytes. Split long documents into chunks.",
     "ORA-01031": "Grant CREATE MINING MODEL to this user, or run `onnx2oracle preflight` to see what is missing.",
     "ORA-29280": "--share-weights writes files through a database directory. As a DBA, run: "
     "GRANT READ, WRITE ON DIRECTORY DATA_PUMP_DIR TO <user>; or name another one with --directory.",
@@ -134,6 +137,18 @@ def _size(size_bytes: int) -> str:
     return f"{size_bytes / 1e6:,.0f} MB"
 
 
+def _preset(model: str) -> str | None:
+    """The preset called *model*, whatever its case; ``None`` for a repository name."""
+    if "/" in model:
+        return None
+    by_lower = {name.lower(): name for name in PRESETS}
+    if model.lower() in by_lower:
+        return by_lower[model.lower()]
+    close = difflib.get_close_matches(model.lower(), by_lower, n=1)
+    hint = f"Did you mean {by_lower[close[0]]}? " if close else ""
+    fail(f"Unknown preset {model!r}. {hint}See `onnx2oracle presets`, or give a repository as org/name.", 2)
+
+
 def _resolve_model(
     model: str,
     name: str | None,
@@ -144,26 +159,25 @@ def _resolve_model(
     pooling: str | None,
     normalize: bool | None,
     max_length: int | None,
-) -> ModelSpec:
-    """Turn a preset name or repository into a full spec, reporting what was detected."""
+) -> tuple[ModelSpec, dict[str, str]]:
+    """Turn a preset name or repository into a full spec and the prompts the model expects."""
     from onnx2oracle.hub import detect
 
     chosen_precision: Precision = _choice("--precision", precision, ("fp32", "int8"))
     chosen_task: Task | None = _choice("--task", task, ("embedding", "reranker")) if task else None
     chosen_pooling: Pooling | None = _choice("--pooling", pooling, ("mean", "cls")) if pooling else None
 
-    if model in PRESETS:
+    preset = _preset(model)
+    if preset:
         if revision or task or pooling or normalize is not None:
             fail(f"{model!r} is a preset with fixed settings; use the repository name to change them.", 2)
-        spec = PRESETS[model]
-    elif "/" not in model:
-        fail(f"Unknown preset {model!r}. Choose one of {', '.join(PRESETS)}, or give a repository as org/name.", 2)
+        spec, prompts = PRESETS[preset], PROMPTS.get(preset, {})
     else:
         try:
             detected = detect(model, revision=revision, cache_dir=cache_dir, task=chosen_task)
         except (ValueError, OSError) as exc:
             fail(str(exc))
-        spec = detected.spec
+        spec, prompts = detected.spec, detected.prompts
         for note in detected.notes:
             errors.print(Text(f"Note: {note}", style="yellow"), soft_wrap=True)
     if isinstance(spec, EmbeddingSpec):
@@ -174,18 +188,36 @@ def _resolve_model(
         )
     elif pooling or normalize is not None:
         fail("--pooling and --normalize only apply to embedding models.", 2)
-    return replace(
+    spec = replace(
         spec,
         precision=chosen_precision,
         max_length=max_length or spec.max_length,
         oracle_name=_name(name or spec.oracle_name),
     )
+    return spec, prompts
+
+
+def _prompt_note(prompts: dict[str, str]) -> str:
+    listed = ", ".join(f"{name} {prompt!r}" for name, prompt in prompts.items())
+    return f"This model expects text in front of its input: {listed}. Add it in SQL: USING 'prompt' || text AS DATA"
 
 
 _COMPAT_NOTE = (
     "Databases before 23.26.3 lack the operators of the exact BERT tokenizer. English and Western European text\n"
     "  gives the same vectors as the original; other scripts do not. For those, load a multilingual model."
 )
+
+
+def _report_int8(cosine: float) -> None:
+    """Say what int8 costs. Below about 0.95, retrieval got measurably worse in benchmarks/results.json."""
+    if cosine >= 0.95:
+        console.print(f"  Lowest cosine similarity to the fp32 model: {cosine:.3f}", style="dim")
+    else:
+        console.print(
+            f"  int8 changes this model a lot: cosine similarity to the fp32 model goes down to {cosine:.3f}.\n"
+            "  Search results will get worse. Consider fp32, or another model.",
+            style="yellow",
+        )
 
 
 def _describe(spec: ModelSpec) -> str:
@@ -206,6 +238,8 @@ def _build(spec: ModelSpec, profile: Any, cache_dir: Path | None, no_cache: bool
         fail(f"Could not build {spec.hf_repo}: {exc}")
     label = "Reused an earlier build, checked" if built.reused else "Built and checked"
     step(f"{label} against the original model", f"{_size(len(built.graph))}, {time.perf_counter() - started:.1f} s")
+    if built.fp32_cosine is not None:
+        _report_int8(built.fp32_cosine)
     if built.western_only:
         console.print(f"  {_COMPAT_NOTE}", style="yellow")
     return built.graph
@@ -283,14 +317,14 @@ def inspect(
     from onnx2oracle.hub import Repo, detect
     from onnx2oracle.tokenization import tokenizer_family
 
-    preset = PRESETS.get(model)
-    repo_name = preset.hf_repo if preset else model
-    if "/" not in repo_name:
-        fail(f"Unknown preset {model!r}. Choose one of {', '.join(PRESETS)}, or give a repository as org/name.", 2)
+    preset = _preset(model)
     try:
-        detected = detect(repo_name, revision=revision or (preset.revision if preset else None), cache_dir=cache_dir)
-        spec = detected.spec
-        family = tokenizer_family(Repo.resolve(repo_name, spec.revision, cache_dir).tokenizer())
+        if preset and not revision:
+            spec, prompts, notes = PRESETS[preset], PROMPTS.get(preset, {}), ()
+        else:
+            detected = detect(PRESETS[preset].hf_repo if preset else model, revision=revision, cache_dir=cache_dir)
+            spec, prompts, notes = detected.spec, detected.prompts, detected.notes
+        family = tokenizer_family(Repo.resolve(spec.hf_repo, spec.revision, cache_dir).tokenizer())
     except (ValueError, OSError) as exc:
         fail(str(exc))
     rows = [("Repository", spec.hf_repo), ("Commit", str(spec.revision)), ("Task", spec.task), ("Tokenizer", family)]
@@ -301,18 +335,15 @@ def inspect(
             ("Normalized", "yes" if spec.normalize else "no"),
         ]
     rows += [("Max tokens", str(spec.max_length)), ("Name in Oracle", spec.oracle_name)]
-    rows += [(f"Prompt '{name}'", repr(prompt)) for name, prompt in detected.prompts.items()]
     table = Table(box=None, show_header=False, pad_edge=False)
     table.add_column(style="dim", no_wrap=True)
     table.add_column()
     for label, value in rows:
         table.add_row(label, Text(value))
     console.print(table)
-    if detected.prompts:
-        console.print(
-            "\nThis model was trained with prompts. Prepend them in SQL: USING 'prompt' || text AS DATA", style="yellow"
-        )
-    for note in detected.notes:
+    if prompts:
+        console.print(f"\n{escape(_prompt_note(prompts))}", style="yellow")
+    for note in notes:
         console.print(f"\n{note}", style="yellow")
 
 
@@ -345,22 +376,21 @@ def load(
     """Build a model and register it in the database."""
     from onnx2oracle import loader
 
-    spec = _resolve_model(model, name, precision, revision, cache_dir, task, pooling, normalize, max_length)
+    spec, prompts = _resolve_model(model, name, precision, revision, cache_dir, task, pooling, normalize, max_length)
     where = _dsn(dsn, target)
     step(spec.hf_repo, _describe(spec))
 
     # Ask the database first: a skipped, refused or impossible load should not cost a build.
     with _database(where) as conn:
         existing = loader.find_model(conn, spec.oracle_name)
-        if not loader.check_replaceable(existing, spec.oracle_name, spec.task, force):
-            console.print(f"{spec.oracle_name} is already registered. Use --force to replace it.", style="yellow")
+        if existing and not force and _already_there(existing, spec):
             return
         if share_weights is None:
             share_weights = existing is not None and existing.shared_weights
         if share_weights and not loader.supports_shared_weights(conn):
             fail("--share-weights needs Oracle AI Database 23.26.1 or later.")
         profile = loader.supported_profile(conn)
-    step(f"Connected to {where.display()}", f"{profile} tokenizer profile")
+    step(f"Connected to {where.display()}", f"{profile} tokenizer")
 
     graph = _build(spec, profile, cache_dir, no_cache)
 
@@ -368,8 +398,7 @@ def load(
         started = time.perf_counter()
         # Look again: another session may have registered the name during the build.
         existing = loader.find_model(conn, spec.oracle_name)
-        if not loader.check_replaceable(existing, spec.oracle_name, spec.task, force):
-            console.print(f"{spec.oracle_name} was registered by someone else meanwhile; left as is.", style="yellow")
+        if existing and not force and _already_there(existing, spec):
             return
         with console.status("Loading into Oracle..."):
             loader.load_model(
@@ -383,14 +412,27 @@ def load(
             )
     detail = f"{time.perf_counter() - started:.1f} s" + (", weights shared between sessions" if share_weights else "")
     step(f"Registered {spec.oracle_name}", detail)
+    if prompts:
+        console.print(f"  {escape(_prompt_note(prompts))}", style="yellow")
     typer.echo(f"\n{_example_sql(spec)}")
+
+
+def _already_there(existing: Any, spec: ModelSpec) -> bool:
+    """End quietly if the same model is registered, and with an error if a different one has the name."""
+    from onnx2oracle.loader import differences
+
+    changes = differences(existing, spec)
+    if changes:
+        fail(f"{spec.oracle_name} is already registered, but {'; '.join(changes)}. Use --force to replace it.")
+    console.print(f"{spec.oracle_name} is already registered with these settings. Use --force to load it again.")
+    return True
 
 
 def _example_sql(spec: ModelSpec) -> str:
     name = validate_oracle_name(spec.oracle_name)
     if spec.task == "reranker":
-        return f"SELECT PREDICTION({name} USING :query AS DATA1, text AS DATA2) FROM docs;"
-    return f"SELECT VECTOR_EMBEDDING({name} USING text AS DATA) FROM docs;"
+        return f"SELECT PREDICTION({name} USING 'a question' AS DATA1, 'a document' AS DATA2) FROM dual;"
+    return f"SELECT VECTOR_EMBEDDING({name} USING 'hello world' AS DATA) FROM dual;"
 
 
 @app.command()
@@ -411,7 +453,7 @@ def export(
     """Write the ONNX file instead of loading it, for a DBA to load from a database directory."""
     from onnx2oracle.loader import build_metadata
 
-    spec = _resolve_model(model, name, precision, revision, cache_dir, task, pooling, normalize, max_length)
+    spec, _ = _resolve_model(model, name, precision, revision, cache_dir, task, pooling, normalize, max_length)
     profile = "compat" if compat else "exact"
     step(spec.hf_repo, _describe(spec))
     graph = _build(spec, profile, cache_dir, no_cache)
@@ -459,22 +501,22 @@ def list_command(
     if not models:
         console.print("No ONNX models in this schema yet. Try: onnx2oracle load all-MiniLM-L6-v2")
         return
-    table = Table(box=None, pad_edge=False, header_style="dim")
-    for header in ("Name", "Task", "Size", "Precision", "Weights", "Source"):
-        table.add_column(
-            header, justify="right" if header == "Size" else "left", no_wrap=header != "Source", overflow="fold"
-        )
+    sharing = any(m.shared_weights for m in models)
+    rows = []
     for m in models:
         origin = m.provenance
         source = f"{origin['repo']}@{origin['revision'][:7]}" if origin else "not loaded by onnx2oracle"
-        table.add_row(
-            Text(m.name, style="bold"),
-            m.task,
-            _size(m.size_bytes),
-            origin.get("precision", "-"),
-            "shared" if m.shared_weights else "per session",
-            Text(inert(source), style="dim"),
-        )
+        weights = ["shared" if m.shared_weights else "per session"] if sharing else []
+        rows.append([m.name, m.task, _size(m.size_bytes), origin.get("precision", "-"), *weights, inert(source)])
+    if console.width < 100:
+        for name, *details, source in rows:
+            console.print(Text.assemble((name, "bold"), f"  {', '.join(details)}\n", (f"  {source}", "dim")))
+        return
+    table = Table(box=None, pad_edge=False, header_style="dim")
+    for header in ("Name", "Task", "Size", "Precision", *(["Weights"] if sharing else []), "Source"):
+        table.add_column(header, justify="right" if header == "Size" else "left", overflow="fold")
+    for name, *details, source in rows:
+        table.add_row(Text(name, style="bold"), *details, Text(source, style="dim"))
     console.print(table)
 
 
@@ -520,6 +562,8 @@ def verify(
                 with console.status(f"Comparing {each} with the original model..."):
                     results.append(verify_model(conn, each, hf_cache=cache_dir))
                 _report(results[-1])
+    except typer.Exit:  # a RuntimeError too, but its message has been printed
+        raise
     except (ValueError, RuntimeError) as exc:
         fail(str(exc))
     if not all(result.ok for result in results):
@@ -529,13 +573,15 @@ def verify(
 def _report(result: Any) -> None:
     parity, int8 = result.parity, result.fp32_cosine is not None
     if result.model.task == "embedding":
-        detail = f"worst cosine similarity {parity.worst_cosine:.6f}, largest error {parity.worst_difference:.1e}"
+        detail = f"worst cosine {parity.worst_cosine:.6f}"
+        if not result.ok:
+            detail += f", off by {parity.worst_difference:.2g}"
     else:
         detail = f"largest score difference {parity.worst_difference:.1e}"
     label = f"{'matches' if result.ok else 'does NOT match'} the original model{' in int8' if int8 else ''}"
     check(result.ok, f"{result.model.name} {label}", f"{parity.count} texts, {detail}")
     if int8:
-        console.print(f"  Lowest cosine similarity to the fp32 original: {result.fp32_cosine:.4f}", style="dim")
+        _report_int8(result.fp32_cosine)
     if not result.ok:
         console.print(Text.assemble(("  Worst text: ", "dim"), inert(parity.worst_text[:100])))
     if result.overrides:

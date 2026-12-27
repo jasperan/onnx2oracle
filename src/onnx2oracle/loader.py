@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 import re
@@ -27,10 +28,6 @@ logger = logging.getLogger(__name__)
 
 RERANKER_COLUMNS = ("DATA1", "DATA2")
 _PROVENANCE = "onnx2oracle"
-
-
-class TaskMismatchError(ValueError):
-    """A model of a different task already holds the requested name."""
 
 
 class SharedWeightsError(RuntimeError):
@@ -377,18 +374,27 @@ def _share_weights(conn: oracledb.Connection, oracle_name: str) -> None:
     )
 
 
-def check_replaceable(existing: RegisteredModel | None, oracle_name: str, task: Task, force: bool) -> bool:
-    """Whether to go ahead with a load: ``False`` means the same kind of model is already there.
-
-    Raises :class:`TaskMismatchError` when a different kind of model holds the name and *force* is off.
-    """
-    if existing is None or force:
-        return True
-    if existing.task != task:
-        raise TaskMismatchError(
-            f"{oracle_name} is already registered as {existing.task}, not {task}; use --force to replace it."
-        )
-    return False
+def differences(existing: RegisteredModel, spec: ModelSpec) -> list[str]:
+    """What would change if *spec* replaced *existing*. Empty when it is the same model with the same settings."""
+    if existing.task != spec.task:
+        return [f"it is a model for {existing.task}, not {spec.task}"]
+    recovered = spec_from_metadata(existing.metadata, existing.name)
+    if recovered is None:
+        return ["it was not loaded by onnx2oracle 0.3 or later"]
+    before, after = (dataclasses.asdict(s) for s in (recovered[0], spec))
+    labels = {
+        "hf_repo": "repository",
+        "revision": "commit",
+        "precision": "precision",
+        "max_length": "max tokens",
+        "pooling": "pooling",
+        "normalize": "normalized",
+    }
+    return [
+        f"{label} is {before[key]}, not {after[key]}"
+        for key, label in labels.items()
+        if key in before and before[key] != after[key]
+    ]
 
 
 def _swap(conn: oracledb.Connection, name: str, replacement: str) -> None:

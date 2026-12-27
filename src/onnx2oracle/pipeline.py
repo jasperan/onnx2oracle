@@ -20,8 +20,10 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import os
 import re
+import struct
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -133,7 +135,8 @@ def _optimize(graph: bytes) -> bytes:
     return model.SerializeToString()
 
 
-def _load_transformer(path: Path) -> onnx.ModelProto:
+def load_transformer(path: Path) -> onnx.ModelProto:
+    """Read a transformer, with its external data, at the operator set version of the fused graph."""
     model = onnx.load(str(path))
     if model.ByteSize() > MAX_GRAPH_BYTES:
         raise UnsupportedModelError("The model is larger than 2 GB, Oracle's limit; use --precision int8.")
@@ -187,10 +190,12 @@ def _fuse(
     return transformer
 
 
-def _embedding_graph(spec: EmbeddingSpec, repo: Repo, transformer: onnx.ModelProto, profile: Profile) -> bytes:
+def embedding_graph(
+    spec: EmbeddingSpec, transformer: onnx.ModelProto, b: GraphBuilder, model_inputs: dict[str, str]
+) -> bytes:
+    """Fuse the tokenizer that *b* built, whose results are *model_inputs*, with the transformer and pooling."""
     hidden = main_output(transformer, spec.task)
-    b, head = GraphBuilder(), _HeadBuilder()
-    model_inputs = add_model_inputs(b, repo.tokenizer(), [EMBEDDING_INPUT], spec.max_length, profile)
+    head = _HeadBuilder()
     # The batch is a single text without padding, so an unmasked mean equals the attention-masked mean.
     if spec.pooling == "mean":
         pooled = head.op("ReduceMean", hidden, head.ints(1), keepdims=0)
@@ -201,6 +206,12 @@ def _embedding_graph(spec: EmbeddingSpec, repo: Repo, transformer: onnx.ModelPro
     vector = head.op("Squeeze", pooled, head.ints(0))
     model = _fuse(transformer, b, model_inputs, head, [EMBEDDING_INPUT], (vector, EMBEDDING_OUTPUT, [spec.dims]))
     return model.SerializeToString()
+
+
+def _embedding_graph(spec: EmbeddingSpec, repo: Repo, transformer: onnx.ModelProto, profile: Profile) -> bytes:
+    b = GraphBuilder()
+    model_inputs = add_model_inputs(b, repo.tokenizer(), [EMBEDDING_INPUT], spec.max_length, profile)
+    return embedding_graph(spec, transformer, b, model_inputs)
 
 
 def _reranker_graph(spec: RerankerSpec, repo: Repo, transformer: onnx.ModelProto, profile: Profile) -> bytes:
@@ -271,12 +282,38 @@ def check_parity(spec: ModelSpec, graph: bytes, reference: Reference, texts: Seq
     return parity
 
 
+def int8_cost(spec: ModelSpec, repo: Repo, quantized: Reference, texts: Sequence[str]) -> float:
+    """Lowest cosine similarity between the vectors of the quantized transformer and those of the original."""
+    full = dataclasses.replace(spec, precision="fp32")
+    with tempfile.TemporaryDirectory(prefix="onnx2oracle-") as tmp:
+        original = reference_for(full, repo, transformer_file(repo, spec.task, Path(tmp)))
+        expected = [original.embed(text) for text in texts]
+    return compare_vectors(texts, [quantized.embed(text) for text in texts], expected).worst_cosine
+
+
 # --- Build and cache ---------------------------------------------------------------------------------------
 
 
 def cache_dir() -> Path:
     override = os.environ.get(CACHE_DIR_ENV)
     return Path(override).expanduser() if override else Path.home() / ".onnx2oracle" / "cache"
+
+
+_HEADER = struct.Struct("<32sd")
+"""SHA-256 of the graph, and the cosine similarity of an int8 model to the original (NaN for others)."""
+
+
+@dataclass(frozen=True)
+class Built:
+    """A graph that reproduced the original model."""
+
+    graph: bytes
+    western_only: bool
+    """Whether that was only required for Western European text (see :func:`split_probes`)."""
+    fp32_cosine: float | None = None
+    """For int8, the lowest cosine similarity to the fp32 model: what quantization costs."""
+    reused: bool = False
+    """Whether it came from the cache, so that the comparison happened in an earlier run."""
 
 
 def _cache_file(spec: ModelSpec, profile: Profile) -> Path:
@@ -296,13 +333,13 @@ def _cache_file(spec: ModelSpec, profile: Profile) -> Path:
     return cache_dir() / f"{re.sub(r'[^A-Za-z0-9._-]', '_', spec.hf_repo)}-{spec.precision}-{digest}.graph"
 
 
-def _store(path: Path, graph: bytes) -> None:
-    """Write atomically, with a checksum in front. A cache that cannot be written never fails the build."""
+def _store(path: Path, built: Built) -> None:
+    """Write atomically, with a header to check the file by. A cache that cannot be written never fails the build."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as tmp:
-            tmp.write(hashlib.sha256(graph).digest())
-            tmp.write(graph)
+            tmp.write(_HEADER.pack(hashlib.sha256(built.graph).digest(), built.fp32_cosine or float("nan")))
+            tmp.write(built.graph)
         try:
             os.replace(tmp.name, path)
         except OSError:
@@ -313,27 +350,17 @@ def _store(path: Path, graph: bytes) -> None:
         logger.warning("Could not write the build cache %s: %s", path, exc)
 
 
-def _cached(path: Path) -> bytes | None:
+def _cached(path: Path, western_only: bool) -> Built | None:
     try:
         data = path.read_bytes()
     except OSError:
         return None
-    digest, graph = data[:32], data[32:]
-    if hashlib.sha256(graph).digest() != digest:
+    graph = data[_HEADER.size :]
+    if len(data) < _HEADER.size or _HEADER.unpack_from(data)[0] != hashlib.sha256(graph).digest():
         logger.warning("The cached graph %s is damaged; building it again", path)
         return None
-    return graph
-
-
-@dataclass(frozen=True)
-class Built:
-    """A graph that reproduced the original model."""
-
-    graph: bytes
-    western_only: bool
-    """Whether that was only required for Western European text (see :func:`split_probes`)."""
-    reused: bool
-    """Whether it came from the cache, so that the comparison happened in an earlier run."""
+    cosine = _HEADER.unpack_from(data)[1]
+    return Built(graph, western_only, None if math.isnan(cosine) else cosine, reused=True)
 
 
 def build(
@@ -353,13 +380,13 @@ def build(
         raise UnsupportedModelError(f"{spec.hf_repo} reads at most {limit} tokens, not {spec.max_length}.")
     promised, other = split_probes(profile, repo.tokenizer())
     cached = _cache_file(spec, profile)
-    if use_cache and (graph := _cached(cached)) is not None:
-        return Built(graph, western_only=bool(other), reused=True)
+    if use_cache and (reused := _cached(cached, western_only=bool(other))):
+        return reused
 
     with tempfile.TemporaryDirectory(prefix="onnx2oracle-") as tmp:
         source = transformer_for(spec, repo, Path(tmp))
         reference = reference_for(spec, repo, source)
-        transformer = _load_transformer(source)
+        transformer = load_transformer(source)
         if isinstance(spec, EmbeddingSpec):
             graph = _embedding_graph(spec, repo, transformer, profile)
         else:
@@ -368,6 +395,10 @@ def build(
         if spec.precision == "int8":
             graph = _optimize(graph)
         check_parity(spec, graph, reference, promised)
+        fp32_cosine = None
+        if spec.precision == "int8":
+            fp32_cosine = int8_cost(spec, repo, reference, promised)
+    built = Built(graph, western_only=bool(other), fp32_cosine=fp32_cosine)
     if use_cache:
-        _store(cached, graph)
-    return Built(graph, western_only=bool(other), reused=False)
+        _store(cached, built)
+    return built
