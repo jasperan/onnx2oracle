@@ -1,0 +1,383 @@
+{
+  "environment": {
+    "database": "Version 23.26.4.0.0",
+    "database_cpu_count": 2,
+    "cpu": "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz",
+    "date": "2026-12-27"
+  },
+  "drift": [
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "English",
+      "onnx2oracle": 1.0,
+      "extensions": 1.0,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Spanish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.825558,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "French",
+      "onnx2oracle": 1.0,
+      "extensions": 0.844413,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Portuguese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.82602,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "German",
+      "onnx2oracle": 1.0,
+      "extensions": 0.427109,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Polish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.929174,
+      "oracle_prebuilt": 0.936521
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Czech",
+      "onnx2oracle": 1.0,
+      "extensions": 0.79482,
+      "oracle_prebuilt": 0.955433
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Turkish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.843662,
+      "oracle_prebuilt": 1.0
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Vietnamese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.458612,
+      "oracle_prebuilt": 0.722257
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Hindi",
+      "onnx2oracle": 1.0,
+      "extensions": 0.75024,
+      "oracle_prebuilt": 0.75024
+    },
+    {
+      "model": "all-MiniLM-L12-v2",
+      "language": "Korean",
+      "onnx2oracle": 1.0,
+      "extensions": 0.226818,
+      "oracle_prebuilt": 0.226818
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "English",
+      "onnx2oracle": 1.0,
+      "extensions": 1.0
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Spanish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.84773
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "French",
+      "onnx2oracle": 1.0,
+      "extensions": 0.871689
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Portuguese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.804892
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "German",
+      "onnx2oracle": 1.0,
+      "extensions": 0.563209
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Polish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.909888
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Czech",
+      "onnx2oracle": 1.0,
+      "extensions": 0.784875
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Turkish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.830208
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Vietnamese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.472798
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Hindi",
+      "onnx2oracle": 1.0,
+      "extensions": 0.840653
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "language": "Korean",
+      "onnx2oracle": 1.0,
+      "extensions": 0.256291
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "English",
+      "onnx2oracle": 1.0,
+      "extensions": 1.0
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Spanish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.930309
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "French",
+      "onnx2oracle": 1.0,
+      "extensions": 0.927918
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Portuguese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.945878
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "German",
+      "onnx2oracle": 1.0,
+      "extensions": 0.758027
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Polish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.97041
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Czech",
+      "onnx2oracle": 1.0,
+      "extensions": 0.899163
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Turkish",
+      "onnx2oracle": 1.0,
+      "extensions": 0.900711
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Vietnamese",
+      "onnx2oracle": 1.0,
+      "extensions": 0.655202
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Hindi",
+      "onnx2oracle": 1.0,
+      "extensions": 0.948579
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "language": "Korean",
+      "onnx2oracle": 1.0,
+      "extensions": 0.771462
+    }
+  ],
+  "memory": [
+    {
+      "shared_weights": false,
+      "sessions": 8,
+      "mb_per_session": 140.6
+    },
+    {
+      "shared_weights": true,
+      "sessions": 8,
+      "mb_per_session": 0.5
+    }
+  ],
+  "retrieval": [
+    {
+      "model": "all-MiniLM-L6-v2",
+      "precision": "fp32",
+      "ndcg10_oracle": 0.6451,
+      "ndcg10_sentence_transformers": 0.6451,
+      "same_top10": 1.0,
+      "min_cosine": 0.9999999,
+      "mean_cosine": 1.0,
+      "documents_per_second": 11.4
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "precision": "int8",
+      "ndcg10_oracle": 0.6516,
+      "ndcg10_sentence_transformers": 0.6451,
+      "same_top10": 0.0067,
+      "min_cosine": 0.9900453,
+      "mean_cosine": 0.9949753,
+      "documents_per_second": 29.0
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "precision": "fp32",
+      "ndcg10_oracle": 0.7127,
+      "ndcg10_sentence_transformers": 0.7127,
+      "same_top10": 1.0,
+      "min_cosine": 0.9999998,
+      "mean_cosine": 1.0,
+      "documents_per_second": 4.0
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "precision": "int8",
+      "ndcg10_oracle": 0.7099,
+      "ndcg10_sentence_transformers": 0.7127,
+      "same_top10": 0.02,
+      "min_cosine": 0.9964207,
+      "mean_cosine": 0.9986557,
+      "documents_per_second": 9.2
+    },
+    {
+      "model": "all-mpnet-base-v2",
+      "precision": "fp32",
+      "ndcg10_oracle": 0.6557,
+      "ndcg10_sentence_transformers": 0.6557,
+      "same_top10": 1.0,
+      "min_cosine": 0.9999999,
+      "mean_cosine": 1.0,
+      "documents_per_second": 1.5
+    },
+    {
+      "model": "all-mpnet-base-v2",
+      "precision": "int8",
+      "ndcg10_oracle": 0.6381,
+      "ndcg10_sentence_transformers": 0.6557,
+      "same_top10": 0.0,
+      "min_cosine": 0.8044398,
+      "mean_cosine": 0.9029807,
+      "documents_per_second": 3.2
+    },
+    {
+      "model": "multilingual-e5-small",
+      "precision": "fp32",
+      "ndcg10_oracle": 0.677,
+      "ndcg10_sentence_transformers": 0.677,
+      "same_top10": 1.0,
+      "min_cosine": 0.9998589,
+      "mean_cosine": 1.0,
+      "documents_per_second": 3.3
+    },
+    {
+      "model": "multilingual-e5-small",
+      "precision": "int8",
+      "ndcg10_oracle": 0.6797,
+      "ndcg10_sentence_transformers": 0.677,
+      "same_top10": 0.0033,
+      "min_cosine": 0.9932764,
+      "mean_cosine": 0.9967821,
+      "documents_per_second": 6.3
+    }
+  ],
+  "dataset": {
+    "name": "BEIR SciFact",
+    "documents": 5183,
+    "queries": 300
+  },
+  "reranking": {
+    "model": "ms-marco-MiniLM-L-6-v2",
+    "candidates": 20,
+    "ndcg10_before": 0.6451,
+    "ndcg10_oracle": 0.6865,
+    "ndcg10_sentence_transformers": 0.6865,
+    "max_score_difference": 8e-06,
+    "pairs_per_second": 7.0
+  },
+  "speed": [
+    {
+      "model": "all-MiniLM-L6-v2",
+      "precision": "fp32",
+      "tokens": 336,
+      "per_second": 11.8
+    },
+    {
+      "model": "all-MiniLM-L6-v2",
+      "precision": "int8",
+      "tokens": 336,
+      "per_second": 23.1
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "precision": "fp32",
+      "tokens": 336,
+      "per_second": 4.4
+    },
+    {
+      "model": "bge-small-en-v1.5",
+      "precision": "int8",
+      "tokens": 336,
+      "per_second": 8.6
+    },
+    {
+      "model": "all-mpnet-base-v2",
+      "precision": "fp32",
+      "tokens": 336,
+      "per_second": 1.7
+    },
+    {
+      "model": "all-mpnet-base-v2",
+      "precision": "int8",
+      "tokens": 336,
+      "per_second": 4.2
+    },
+    {
+      "model": "multilingual-e5-small",
+      "precision": "fp32",
+      "tokens": 336,
+      "per_second": 4.2
+    },
+    {
+      "model": "multilingual-e5-small",
+      "precision": "int8",
+      "tokens": 336,
+      "per_second": 8.3
+    },
+    {
+      "model": "ms-marco-MiniLM-L-6-v2",
+      "precision": "fp32",
+      "tokens": 336,
+      "per_second": 9.5
+    }
+  ]
+}
