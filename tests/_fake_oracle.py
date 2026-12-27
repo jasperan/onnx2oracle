@@ -1,61 +1,53 @@
-"""Test double for the slice of Oracle that onnx2oracle talks to.
+"""An in-memory Oracle that really runs the ONNX models it is given.
 
-``FakeOracle().install(monkeypatch)`` makes every ``DSN.connect()`` return a fake connection backed
-by an in-memory model catalog. It answers the statements onnx2oracle issues (catalog lookups,
-``DROP_ONNX_MODEL`` / ``LOAD_ONNX_MODEL``, ``VECTOR_EMBEDDING``, ``PREDICTION``) and fails loudly on
-any other SQL, so a test cannot silently depend on a query the fake does not understand.
+``FakeOracle().install(monkeypatch)`` makes every ``DSN.connect()`` return a connection to it. Loaded graphs are
+executed with ONNX Runtime when a test calls ``VECTOR_EMBEDDING`` or ``PREDICTION``, so the tests cover the graph,
+its metadata and the SQL together. SQL the fake does not know fails the test.
+
+``string_ops=False`` imitates releases before 23.26.3 and ``shared_weights=False`` those before 23.26.1.
 """
 
 from __future__ import annotations
 
 import array
 import json
-import math
 import re
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import onnx
 import oracledb
 import pytest
-from rich.console import Console
 
-import onnx2oracle.cli as cli
+from onnx2oracle import connection
 from onnx2oracle.connection import DSN
+from onnx2oracle.reference import run_session
 
 DSN_ARGS = ["--dsn", "system/pw@localhost:1521/FREEPDB1"]
-
-_EMBEDDING_MODEL = re.compile(r"VECTOR_EMBEDDING\((\w+) USING")
-_PREDICTION_MODEL = re.compile(r"PREDICTION\((\w+) USING")
-_TEXT_BIND = re.compile(r"t(\d+)")
-
-_KNOWN_WORDS = {
-    "king": [1.0, 0.9, 0.0, 0.0],
-    "queen": [0.9, 1.0, 0.0, 0.0],
-    "banana": [0.0, 0.1, 1.0, 0.0],
-}
+_STRING_OPS = {"StringRegexReplace", "StringRegexSplitWithOffsets", "StringMapping", "StringJoin", "WordpieceTokenizer"}
 
 
-def make_embedder(dims: int = 8, scale: float = 1.0) -> Callable[[str], list[float] | None]:
-    """Deterministic embedder: king/queen are close, banana is far, every vector has L2 norm *scale*.
-
-    Empty text yields ``None`` because Oracle treats '' as NULL.
-    """
-    assert dims >= 4
-
-    def embed(text: str) -> list[float] | None:
-        if not text:
-            return None
-        base = _KNOWN_WORDS.get(text, [0.3, 0.3, 0.3, 0.3])
-        norm = math.sqrt(sum(x * x for x in base))
-        return [scale * x / norm for x in base] + [0.0] * (dims - len(base))
-
-    return embed
+def oracle_error(text: str) -> oracledb.DatabaseError:
+    return oracledb.DatabaseError(text)
 
 
-def word_overlap_scorer(query: str, doc: str) -> float:
-    """Relevance = number of words *query* and *doc* share (the Berlin doc beats the banana doc)."""
-    return float(len(set(re.findall(r"\w+", query.lower())) & set(re.findall(r"\w+", doc.lower()))))
+class StoredModel:
+    def __init__(self, graph: bytes, metadata: dict[str, Any], external: bool) -> None:
+        self.metadata = metadata
+        self.external = external
+        self.in_memory = False
+        self.size = len(graph)
+        self._session = run_session(graph, custom_ops=True)
+
+    @property
+    def function(self) -> str:
+        return self.metadata["function"].upper()
+
+    def run(self, columns: dict[str, str]) -> np.ndarray:
+        feeds = {tensor: np.array([columns[names[0]]]) for tensor, names in self.metadata["input"].items()}
+        output = self.metadata.get("embeddingOutput") or self.metadata["regressionOutput"]
+        return np.asarray(self._session.run([output], feeds)[0])
 
 
 class FakeCursor:
@@ -63,59 +55,22 @@ class FakeCursor:
         self._db = db
         self._rows: list[tuple[Any, ...]] = []
 
-    def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        db = self._db
-        params = params or {}
-        db.statements.append(" ".join(sql.split()))
+    def setinputsizes(self, *_args: Any, **_kwargs: Any) -> None:
+        pass
+
+    def execute(self, sql: str, params: dict[str, Any] | None = None) -> FakeCursor:
+        db, params = self._db, params or {}
+        statement = " ".join(sql.split())
+        db.statements.append(statement)
         for fragment, error in db.errors.items():
-            if fragment in sql:
-                raise error
-        self._rows = []
-
-        if "COUNT(*) FROM user_mining_models" in sql:
-            self._rows = [(1 if params["name"] in db.models else 0,)]
-        elif "mining_function FROM user_mining_models" in sql:
-            function = db.models.get(params["n"])
-            self._rows = [] if function is None else [(function,)]
-        elif "DROP_ONNX_MODEL" in sql:
-            db.models.pop(params["n"], None)
-            db.events.append(("drop", params["n"]))
-        elif "LOAD_ONNX_MODEL" in sql:
-            metadata = json.loads(params["metadata"])
-            db.models[params["model_name"]] = "REGRESSION" if metadata["function"] == "regression" else "EMBEDDING"
-            db.events.append(("load", params["model_name"], params["model_data"], metadata))
-        elif "VECTOR_EMBEDDING" in sql:
-            self._rows = self._embed(sql, params)
-        elif "PREDICTION" in sql:
-            self._rows = self._predict(sql, params)
-        else:
-            raise AssertionError(f"FakeOracle received SQL it does not understand: {sql!r}")
-
-    def _require_model(self, name: str, function: str) -> None:
-        if self._db.models.get(name) != function:
-            raise oracledb.DatabaseError(f"ORA-40284: model {name} does not exist")
-
-    def _embed(self, sql: str, params: dict[str, Any]) -> list[tuple[Any, ...]]:
-        db = self._db
-        match = _EMBEDDING_MODEL.search(sql)
-        assert match, sql
-        self._require_model(match.group(1), "EMBEDDING")
-        indexes = sorted(int(m.group(1)) for key in params if (m := _TEXT_BIND.fullmatch(key)))
-        assert indexes == list(range(len(indexes))), f"binds must be t0..tN, got {sorted(params)}"
-        db.events.append(("embed", len(indexes)))
-        rows: list[tuple[Any, ...]] = []
-        for i in indexes:
-            vec = db.embedder(params[f"t{i}"])
-            rows.append((i, None if vec is None else array.array("f", vec)))
-        return rows[::-1] if db.shuffle_rows else rows
-
-    def _predict(self, sql: str, params: dict[str, Any]) -> list[tuple[Any, ...]]:
-        db = self._db
-        match = _PREDICTION_MODEL.search(sql)
-        assert match, sql
-        self._require_model(match.group(1), "REGRESSION")
-        db.events.append(("predict", params["q"], params["d"]))
-        return [(db.scorer(params["q"], params["d"]),)]
+            if fragment in statement and (callable(error) is False or error(params)):
+                raise error if isinstance(error, BaseException) else oracle_error("ORA-00600: injected")
+        for pattern, handler in _HANDLERS:
+            match = re.search(pattern, statement)
+            if match:
+                self._rows = handler(db, params, *match.groups()) or []
+                return self
+        raise AssertionError(f"FakeOracle does not understand: {statement}")
 
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows.pop(0) if self._rows else None
@@ -132,42 +87,27 @@ class FakeConnection:
     def cursor(self) -> FakeCursor:
         return FakeCursor(self._db)
 
-    def commit(self) -> None:
-        self._db.commits += 1
-
     def close(self) -> None:
         self._db.open_connections -= 1
 
 
 class FakeOracle:
-    """In-memory Oracle. ``models`` maps model name -> MINING_FUNCTION ("EMBEDDING" or "REGRESSION")."""
-
-    def __init__(
-        self,
-        models: dict[str, str] | None = None,
-        *,
-        embedder: Callable[[str], list[float] | None] | None = None,
-        scorer: Callable[[str, str], float | None] = word_overlap_scorer,
-        shuffle_rows: bool = False,
-    ) -> None:
-        self.models: dict[str, str] = dict(models or {})
-        self.embedder = embedder or make_embedder()
-        self.scorer = scorer
-        self.shuffle_rows = shuffle_rows
-        self.connect_error: Exception | None = None
-        # Raise the mapped exception for any statement containing the key, e.g. "LOAD_ONNX_MODEL".
-        self.errors: dict[str, Exception] = {}
-        # Ordered log of what reached the database: ("connect",), ("drop", name), ("load", name, bytes, metadata),
-        # ("embed", n_texts), ("predict", query, doc). Tests append ("build", ...) to it to prove ordering.
-        self.events: list[tuple[Any, ...]] = []
+    def __init__(self, *, string_ops: bool = True, shared_weights: bool = True) -> None:
+        self.string_ops = string_ops
+        self.shared_weights = shared_weights
+        self.models: dict[str, StoredModel] = {}
+        self.grants: dict[str, list[tuple[str, str, str]]] = {}
+        self.files: dict[str, bytes] = {}
+        self.files_seen: dict[str, bytes] = {}
         self.statements: list[str] = []
         self.dsns: list[DSN] = []
-        self.commits = 0
         self.open_connections = 0
+        self.connect_error: Exception | None = None
+        self.errors: dict[str, Any] = {}
+        """Raise the mapped exception for any statement containing the key. A function decides by the parameters."""
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeOracle:
         def connect(dsn: DSN, *_args: Any, **_kwargs: Any) -> FakeConnection:
-            self.events.append(("connect",))
             self.dsns.append(dsn)
             if self.connect_error is not None:
                 raise self.connect_error
@@ -177,16 +117,139 @@ class FakeOracle:
         monkeypatch.setattr(DSN, "connect", connect)
         return self
 
-    def kinds(self, *wanted: str) -> list[str]:
-        """The event kinds in order, restricted to *wanted*."""
-        return [event[0] for event in self.events if event[0] in wanted]
+    def store(self, name: str, graph: onnx.ModelProto, metadata: dict[str, Any], external: bool = False) -> None:
+        if name in self.models:
+            raise oracle_error(f"ORA-40290: model {name} already exists")
+        used = {node.op_type for node in graph.graph.node}
+        if not self.string_ops and used & _STRING_OPS:
+            op = sorted(used & _STRING_OPS)[0]
+            raise oracle_error(f"ORA-54401: Fatal error: ai.onnx.contrib:{op}(-1) is not a registered function/op")
+        if metadata["function"] == "regression" and "maxSequenceLength" in metadata:
+            raise oracle_error('ORA-54435: Invalid JSON field: "maxSequenceLength"')
+        self.models[name] = StoredModel(graph.SerializeToString(), metadata, external)
+
+    def require(self, name: str, function: str) -> StoredModel:
+        model = self.models.get(name)
+        if model is None or model.function != function:
+            raise oracle_error(f"ORA-40284: model {name} does not exist")
+        return model
+
+
+# --- Statements ------------------------------------------------------------------------------------------
+
+
+def _load_blob(db: FakeOracle, p: dict[str, Any]) -> None:
+    db.store(p["model_name"], onnx.load_from_string(p["model_data"]), json.loads(p["metadata"]))
+
+
+def _load_files(db: FakeOracle, p: dict[str, Any]) -> None:
+    """Rebuild the model the way Oracle does: tensors come from the manifest's offsets, not from the graph."""
+    graph = onnx.load_from_string(db.files[p["file_name"]])
+    manifest = json.loads(db.files[p["file_name"].removesuffix(".onnx") + "_external_data.json"])
+    tensors = {}
+    for group in manifest["external_data_groups"]:
+        content = db.files[group["group_name"]]
+        assert sum(t["size"] for t in group["tensors"]) == len(content)  # ORA-54471
+        for t in group["tensors"]:
+            tensors[t["name"]] = (t, content[t["offset"] : t["offset"] + t["size"]])
+    for tensor in graph.graph.initializer:
+        if tensor.data_location == onnx.TensorProto.EXTERNAL:
+            entry, raw = tensors.pop(tensor.name)
+            assert entry["type"] == onnx.TensorProto.DataType.Name(tensor.data_type)  # ORA-54472
+            assert entry["shape"] == list(tensor.dims)
+            tensor.ClearField("external_data")
+            tensor.data_location = onnx.TensorProto.DEFAULT
+            tensor.raw_data = raw
+    assert not tensors, "manifest lists tensors the graph does not reference"
+    db.store(p["model_name"], graph, json.loads(p["metadata"]), external=True)
+
+
+def _drop(db: FakeOracle, p: dict[str, Any]) -> None:
+    db.models.pop(p["name"], None)
+    db.grants.pop(p["name"], None)
+
+
+def _grants(db: FakeOracle, p: dict[str, Any]) -> list[tuple[str, str, str]]:
+    return sorted(db.grants.get(p["name"], []))
+
+
+def _grant(db: FakeOracle, _p: dict[str, Any], privilege: str, name: str, grantee: str, option: str | None) -> None:
+    db.grants.setdefault(name, []).append((grantee.strip('"'), privilege, "YES" if option else "NO"))
+
+
+def _rename(db: FakeOracle, p: dict[str, Any]) -> None:
+    assert p["new"] not in db.models  # ORA-40290
+    db.models[p["new"]] = db.models.pop(p["old"])
+    db.grants[p["new"]] = db.grants.pop(p["old"], [])
+
+
+def _share(db: FakeOracle, p: dict[str, Any]) -> None:
+    model = db.models[p["name"]]
+    if not model.external:
+        raise oracle_error("ORA-54485: Only ONNX models with external initializers can be INMEMORY-enabled.")
+    model.in_memory = True
+
+
+def _write_file(db: FakeOracle, p: dict[str, Any]) -> None:
+    db.files[p["file_name"]] = db.files_seen[p["file_name"]] = bytes(p["content"])
+
+
+def _columns(db: FakeOracle, _p: dict[str, Any]) -> list[tuple[str]]:
+    return [("MODEL_NAME",), *([("INMEMORY",)] if db.shared_weights else [])]
+
+
+def _catalog(db: FakeOracle, p: dict[str, Any]) -> list[tuple[Any, ...]]:
+    return [
+        (name, model.function, model.size, "YES" if model.in_memory else "NO")
+        for name, model in sorted(db.models.items())
+        if p.get("name", name) == name
+    ]
+
+
+def _metadata(db: FakeOracle, _p: dict[str, Any], name: str) -> list[tuple[str]]:
+    return [(json.dumps(db.models[name].metadata),)]
+
+
+def _texts(p: dict[str, Any]) -> list[str]:
+    return [p[f"t{i}"] for i in range(sum(1 for key in p if re.fullmatch(r"t\d+", key)))]
+
+
+def _embed(db: FakeOracle, p: dict[str, Any], name: str) -> list[tuple[Any, ...]]:
+    model = db.require(name, "EMBEDDING")
+    return [(i, array.array("f", model.run({"DATA": text})) if text else None) for i, text in enumerate(_texts(p))]
+
+
+def _predict(db: FakeOracle, p: dict[str, Any], name: str) -> list[tuple[Any, ...]]:
+    model = db.require(name, "REGRESSION")
+    rows = enumerate(_texts(p))
+    return [(i, float(model.run({"DATA1": p["query"], "DATA2": text})) if text else None) for i, text in rows]
+
+
+_HANDLERS: list[tuple[str, Any]] = [
+    (r"LOAD_ONNX_MODEL\( model_name => :model_name, model_data", _load_blob),
+    (r"LOAD_ONNX_MODEL\( directory => ", _load_files),
+    (r"DROP_ONNX_MODEL", _drop),
+    (r"RENAME_MODEL", _rename),
+    (r"FROM user_tab_privs", _grants),
+    (r"GRANT (\w+) ON MINING MODEL (\w+) TO (\S+)( WITH GRANT OPTION)?", _grant),
+    (r"INMEMORY_ONNX_MODEL", _share),
+    (r"UTL_FILE\.FOPEN", _write_file),
+    (r"UTL_FILE\.FREMOVE", lambda db, p: db.files.pop(p["file_name"]) and None),
+    (r"FROM all_tab_columns", _columns),
+    (r"FROM user_mining_models", _catalog),
+    (r"FROM DM\$VJ(\w+)", _metadata),
+    (r"FROM product_component_version", lambda db, _p: [("23.26.4.0.0" if db.string_ops else "23.26.1.0.0",)]),
+    (r"VECTOR_EMBEDDING\((\w+) USING t AS DATA\)", _embed),
+    (r"PREDICTION\((\w+) USING :query AS DATA1, t AS DATA2\)", _predict),
+]
 
 
 def isolate_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """Detach CLI tests from the developer's environment; returns the (non-existent) config file path."""
+    """Detach the CLI from the developer's environment; returns the (non-existent) config file path."""
     for var in ("ORACLE_DSN", "ORACLE_PWD", "ORACLE_PORT"):
         monkeypatch.delenv(var, raising=False)
     config_path = tmp_path / ".onnx2oracle" / "config.toml"
-    monkeypatch.setattr(cli, "DEFAULT_CONFIG_PATH", config_path)
-    monkeypatch.setattr(cli, "console", Console(width=200))
+    monkeypatch.setattr(connection, "DEFAULT_CONFIG_PATH", config_path)
+    monkeypatch.setenv("ONNX2ORACLE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("COLUMNS", "200")
     return config_path

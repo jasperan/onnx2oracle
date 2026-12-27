@@ -45,7 +45,7 @@ class DSN:
         rest = m.group("rest")
         idx = rest.rfind("@")
         while idx >= 0:
-            candidate = rest[idx + 1:]
+            candidate = rest[idx + 1 :]
             tail = re.match(r"^(?P<host>[^:/]+):(?P<port>\d+)/(?P<service>.+)$", candidate)
             if tail:
                 return cls(
@@ -59,7 +59,7 @@ class DSN:
 
         idx = rest.rfind("@")
         if 0 <= idx < len(rest) - 1:
-            connect_string = rest[idx + 1:]
+            connect_string = rest[idx + 1 :]
             return cls(
                 user=user,
                 password=rest[:idx],

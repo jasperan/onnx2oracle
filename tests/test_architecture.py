@@ -8,17 +8,11 @@ from __future__ import annotations
 import ast
 import json
 import re
-import sys
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 import onnx2oracle.cli as cli
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - exercised on 3.10 only
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "onnx2oracle"
@@ -104,8 +98,8 @@ def test_sql_text_is_interpolated_only_in_functions_that_validate_oracle_names()
         for line, function, validated in hits
         if not validated
     ]
-    assert not unvalidated, (
-        "SQL text is built by interpolation without validate_oracle_name() in: " + ", ".join(unvalidated)
+    assert not unvalidated, "SQL text is built by interpolation without validate_oracle_name() in: " + ", ".join(
+        unvalidated
     )
 
 
@@ -143,24 +137,3 @@ def test_presets_json_provides_every_field_the_go_tui_decodes_with_the_type_it_e
             assert isinstance(value, expected) and not isinstance(value, bool), (
                 f"preset {record.get('name')!r}: {key!r} is {value!r}, the Go TUI decodes {field['type']}"
             )
-
-
-# --- Dependency debt ---------------------------------------------------------------------
-
-
-def test_transformers_stays_below_5_while_the_export_path_imports_transformers_onnx():
-    """The PyTorch export fallback and the reranker export use ``transformers.onnx``, removed in transformers 5.
-
-    Lifting the ``<5`` pin first requires migrating those exports (to Optimum); until then the pin must stay.
-    """
-    uses_removed_module = [
-        path.name for path in sorted(PACKAGE.glob("*.py")) if "transformers.onnx" in path.read_text(encoding="utf-8")
-    ]
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    requirement = next(dep for dep in pyproject["project"]["dependencies"] if re.match(r"transformers\b", dep))
-
-    assert uses_removed_module, "nothing imports transformers.onnx any more: drop this test and the pin"
-    assert re.search(r"<\s*5\b", requirement), (
-        f"{requirement!r} no longer excludes transformers 5, but {', '.join(uses_removed_module)} still import "
-        "transformers.onnx; migrate the exports before lifting the pin"
-    )

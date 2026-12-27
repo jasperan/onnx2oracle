@@ -1,4 +1,3 @@
-
 import pytest
 
 from onnx2oracle.connection import DSN, resolve_dsn

@@ -46,7 +46,7 @@ AWKWARD_DSNS = [
     "system/pa\\ss\\\\@localhost:1521/FREEPDB1",
     "system/p#ss [x] {y}@localhost:1521/FREEPDB1",
     "system/p=ss=@host:1521/svc",
-    "system/it's \"quoted\"@host:1521/svc",
+    'system/it\'s "quoted"@host:1521/svc',
     "system/tab\there@host:1521/svc",
     "system/new\nline@host:1521/svc",
     "system/cr\rlf\r\n@host:1521/svc",
@@ -73,7 +73,11 @@ def test_set_value_is_read_back_by_the_dsn_resolver(config_path):
     dsn = resolve_dsn(cli_dsn=None, target=None, config_path=config_path)
 
     assert (dsn.user, dsn.password, dsn.host, dsn.port, dsn.service) == (
-        "system", 'pa"ss\\w', "db.example.com", 1522, "SVC"
+        "system",
+        'pa"ss\\w',
+        "db.example.com",
+        1522,
+        "SVC",
     )
 
 
@@ -99,7 +103,7 @@ def test_set_creates_the_default_table(config_path):
 )
 def test_set_replaces_an_existing_key_whatever_its_spacing(config_path, existing_line):
     config_path.parent.mkdir(parents=True)
-    config_path.write_text(f'[default]\n{existing_line}\nother = 1\n', encoding="utf-8")
+    config_path.write_text(f"[default]\n{existing_line}\nother = 1\n", encoding="utf-8")
 
     assert _set("dsn=new/pw@h:1/s").exit_code == 0
 
@@ -158,7 +162,7 @@ def test_set_refuses_to_write_when_the_result_would_not_be_valid_toml(config_pat
     result = _set("other=1")
 
     assert result.exit_code == 1
-    assert "Refusing to write" in result.stdout
+    assert "Refusing to write" in result.output
     assert config_path.read_text(encoding="utf-8") == broken
     assert isinstance(result.exception, SystemExit)
 
@@ -175,7 +179,7 @@ def test_set_message_with_markup_like_key_does_not_crash(config_path):
     result = _set("[/x]=1")
 
     assert result.exit_code == 2
-    assert "[/x]" in result.stdout
+    assert "[/x]" in result.output
 
 
 # --- config set: permissions --------------------------------------------------------------------------------------
@@ -230,8 +234,8 @@ def test_show_prints_the_default_table_header(config_path):
     result = _show()
 
     assert result.exit_code == 0, result.output
-    assert "[default]" in result.stdout
-    assert "dsn = " in result.stdout
+    assert "[default]" in result.output
+    assert "dsn = " in result.output
 
 
 def test_show_masks_the_dsn_password_but_not_the_rest(config_path):
@@ -307,8 +311,8 @@ def test_show_masks_the_dsn_password_however_the_key_is_spelled(config_path, tex
     result = _show()
 
     assert result.exit_code == 0, result.output
-    assert "S3cr3t" not in result.stdout
-    assert "scott/***@h:1/s" in result.stdout
+    assert "S3cr3t" not in result.output
+    assert "scott/***@h:1/s" in result.output
 
 
 def test_show_masks_everything_inside_a_secret_looking_table_or_list(config_path):
@@ -376,7 +380,7 @@ def test_show_does_not_interpret_markup_in_values(config_path):
     result = _show()
 
     assert result.exit_code == 0, result.output
-    assert 'cache_dir = "[red]x [/oops] [bold]y :smile:"' in result.stdout
+    assert 'cache_dir = "[red]x [/oops] [bold]y :smile:"' in result.output
 
 
 def test_show_refuses_to_print_a_file_that_is_not_valid_toml(config_path):
@@ -386,9 +390,9 @@ def test_show_refuses_to_print_a_file_that_is_not_valid_toml(config_path):
     result = _show()
 
     assert result.exit_code == 1
-    assert "not valid TOML" in result.stdout
-    assert "line 2" in result.stdout
-    assert "S3cr3t" not in result.stdout
+    assert "not valid TOML" in result.output
+    assert "line 2" in result.output
+    assert "S3cr3t" not in result.output
     assert isinstance(result.exception, SystemExit)
 
 
@@ -396,4 +400,4 @@ def test_show_without_a_config_file(config_path):
     result = _show()
 
     assert result.exit_code == 0
-    assert "No config at" in result.stdout
+    assert "No config at" in result.output

@@ -6,6 +6,8 @@ services:
       - "127.0.0.1:${ORACLE_PORT:-1521}:1521"
     environment:
       ORACLE_PWD: ${ORACLE_PWD:-onnx2oracle}
+    # Docker's default of 64 MB is too small for `onnx2oracle load --share-weights`.
+    shm_size: 2gb
     volumes:
       - oracle_data:/opt/oracle/oradata
     healthcheck:
