@@ -37,14 +37,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Lint
-        run: ruff check src/ tests/ scripts/
-      - name: Preset tables are in sync
-        run: python scripts/render_preset_tables.py --check
+        run: ruff check src/ tests/ benchmarks/ site/
+      - name: Generated documentation is up to date
+        run: python site/generate.py --check
+      - name: Site builds and its links work
+        run: python site/build.py
       - name: Type check
         if: matrix.python-version == '3.12'
         run: pyright src/
       - name: Unit tests
         run: pytest tests/ -v -m "not slow and not integration"
+
+  oldest-dependencies:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the lowest versions pyproject.toml allows
+        run: |
+          uv venv --python 3.12
+          uv pip install --resolution lowest-direct -e . "pytest>=8.0"
+      - name: Unit tests
+        run: .venv/bin/python -m pytest tests/ -m "not slow and not integration"
 
   gotui:
     if: github.event_name != 'schedule'
@@ -116,10 +131,55 @@ jobs:
             ~/.onnx2oracle/cache
           key: hf-slow-${{ hashFiles('src/onnx2oracle/presets.py') }}
           restore-keys: hf-slow-
-      - name: Install (CPU torch for the reranker export path)
+      - name: Install (CPU torch for models without a published ONNX file)
         run: |
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[dev,export]"
       - name: Slow tests
         run: pytest tests/test_pipeline.py -v -m slow
+
+  oracle:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      oracle:
+        image: gvenzl/oracle-free:slim
+        env:
+          ORACLE_PASSWORD: onnx2oracle
+          APP_USER: app
+          APP_USER_PASSWORD: onnx2oracle
+        ports:
+          - 1521:1521
+        options: >-
+          --shm-size=2g
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev,export]"
+      - name: Grant what the documentation asks for
+        run: |
+          python - <<'PY'
+          import oracledb
+
+          with oracledb.connect(user="system", password="onnx2oracle", dsn="localhost:1521/FREEPDB1") as conn:
+              for grant in ("DB_DEVELOPER_ROLE", "CREATE MINING MODEL", "READ, WRITE ON DIRECTORY DATA_PUMP_DIR"):
+                  conn.cursor().execute(f"GRANT {grant} TO app")
+          PY
+      - name: Every preset, verified in the database
+        env:
+          ORACLE_DSN: app/onnx2oracle@localhost:1521/FREEPDB1
+        run: pytest tests/test_integration.py --run-integration -v
