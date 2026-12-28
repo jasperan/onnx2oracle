@@ -3,7 +3,7 @@
 
 /* Two inks. Blue is the original model, red is Oracle, and where both print you get solid ink. */
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --paper: light-dark(#f4f5f3, #121214);
   --raised: light-dark(#ffffff, #1a1a1d);
   --ink: light-dark(#17151b, #f3f2ee);
