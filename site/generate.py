@@ -13,8 +13,8 @@ import re
 import sys
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
-import click
 from typer.main import get_command
 
 from onnx2oracle.cli import app
@@ -184,25 +184,24 @@ def environment() -> str:
 
 
 def cli() -> str:
-    def options(command: click.Command) -> str:
+    def options(command: Any) -> str:
         rows = []
         for parameter in command.params:
             if parameter.name == "help":
                 continue
-            record = parameter.to_info_dict()
-            if isinstance(parameter, click.Argument):
+            if parameter.param_type_name == "argument":
                 name = f"`{(parameter.metavar or parameter.name or '').upper()}`"
             else:
                 name = ", ".join(f"`{o}`" for o in [*parameter.opts, *parameter.secondary_opts])
-            help_text = " ".join((record.get("help") or getattr(parameter, "help", "") or "").split())
+            help_text = " ".join((getattr(parameter, "help", "") or "").split())
             rows.append((name, help_text.replace("|", "\\|")))
         return "\n" + table(["Option", "Meaning"], rows) if rows else ""
 
-    root = get_command(app)
-    assert isinstance(root, click.Group)
+    # Recent Typer versions bundle their own copy of Click, so its classes cannot be compared with click's.
+    root: Any = get_command(app)
     out = []
     for name, command in root.commands.items():
-        members = command.commands.items() if isinstance(command, click.Group) else [("", command)]
+        members = command.commands.items() if hasattr(command, "commands") else [("", command)]
         for sub, leaf in members:
             title = f"onnx2oracle {name} {sub}".strip()
             text = re.sub(r"\s+", " ", (leaf.help or "").replace("\b", "")).strip()

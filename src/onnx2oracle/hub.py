@@ -281,7 +281,7 @@ def _export_with_torch(repo: Repo, task: Task, path: Path) -> Path:
             'Install the optional extra with `pip install "onnx2oracle[export]"` and retry.'
         )
     import torch  # pyright: ignore[reportMissingImports]
-    from transformers import AutoModel, AutoModelForSequenceClassification
+    from transformers import AutoModel, AutoModelForSequenceClassification  # pyright: ignore[reportMissingImports]
 
     logger.info("%s has no ONNX file; exporting it from PyTorch", repo.name)
     model_class = AutoModelForSequenceClassification if task == "reranker" else AutoModel
