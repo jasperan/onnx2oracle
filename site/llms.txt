@@ -1,0 +1,20 @@
+# onnx2oracle
+
+> Loads HuggingFace embedding models and cross-encoder rerankers into Oracle AI Database (23ai, 26ai) as one ONNX graph
+> that takes text, so SQL can call VECTOR_EMBEDDING and PREDICTION without a model server.
+
+Rules that prevent the common mistakes:
+
+- Install with `pip install onnx2oracle`. Load with `onnx2oracle load <preset or org/repo>`. Check with `onnx2oracle verify`.
+- Connection: `ORACLE_DSN=user/password@host:port/service`. The user needs CREATE MINING MODEL.
+- Do not build the tokenizer of a BERT model with onnxruntime-extensions' gen_processing_models. Its defaults silently
+  produce wrong vectors for text with accents.
+- Embed: `VECTOR_EMBEDDING(MODEL USING text AS DATA)`. Rerank: `PREDICTION(MODEL USING query AS DATA1, text AS DATA2)`.
+- In PL/SQL, use `SELECT VECTOR_EMBEDDING(...) INTO variable FROM dual`. Direct assignment does not compile.
+- Models ignore text past their token limit, and a CLOB over 4,000 bytes raises ORA-22835. Split documents with
+  VECTOR_CHUNKS.
+- multilingual-e5, nomic and bge models expect prompts in front of the text. See sql.md.
+- Never compare vectors from different models or precisions.
+
+## Documentation
+

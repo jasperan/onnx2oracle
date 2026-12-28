@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onnx2oracle, the slides</title>
+<meta name="description" content="HuggingFace models inside Oracle AI Database, in ten slides.">
+<link rel="canonical" href="${url}slides.html">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body class="slides">
+<section>
+<a class="brand" href="index.html"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="6.5"/><path d="M12 1v22M1 12h22"/><circle cx="12" cy="12" r="2.6" fill="var(--oracle)" stroke="none"/></svg> onnx2oracle</a>
+<h1>The same vectors, inside Oracle</h1>
+<div class="ends"><p>onnx2oracle, in Oracle <b>cosine ${oracle_cosine}</b></p><p>onnxruntime-extensions <b>cosine ${extensions_cosine}</b></p></div>
+<div class="sheets">
+${extensions_plot}
+${oracle_plot}
+</div>
+</section>
+<section>
+<h2>Your text already lives in the database</h2>
+<p>An embedding service means a second system to run, a network call for every row, and vectors that can fall out of step with the text they describe.</p>
+<p>Oracle AI Database can run the model itself. The vector is written in the same transaction as the row.</p>
+</section>
+<section>
+<h2>One command, then it is SQL</h2>
+<div class="pair">
+<pre><code><span class="dim">$$</span> onnx2oracle load \
+    all-MiniLM-L6-v2
+<span class="ok">✓</span> Built and checked against
+  the original model
+<span class="ok">✓</span> Registered ALL_MINILM_L6_V2</code></pre>
+<pre><code><span class="k">SELECT</span> body <span class="k">FROM</span> articles
+<span class="k">ORDER BY</span> <span class="k">VECTOR_DISTANCE</span>(
+  embedding,
+  <span class="k">VECTOR_EMBEDDING</span>(
+    ALL_MINILM_L6_V2
+    <span class="k">USING</span> :question <span class="k">AS DATA</span>),
+  COSINE)
+<span class="k">FETCH FIRST</span> 10 <span class="k">ROWS ONLY</span>;</code></pre>
+</div>
+</section>
+<section>
+<h2>The tokenizer fails without failing</h2>
+<div class="tokens"><p>What the model expects for “${sentence}”</p><div lang="de">${tokens}</div><p>What onnxruntime-extensions sends, by default</p><div lang="de">${extensions_tokens}</div></div>
+<p>Still 384 numbers, still a norm of 1, and no error.</p>
+</section>
+<section>
+<h2>English hides the problem</h2>
+<table class="drift">
+<thead><tr><th scope="col">Same sentence in</th><th scope="col">Distance from the original</th><th scope="col">onnxruntime-extensions</th><th scope="col">Oracle’s prebuilt</th><th scope="col">onnx2oracle</th></tr></thead>
+<tbody>${drift}</tbody>
+</table>
+</section>
+<section>
+<p class="figure">1,112,063</p>
+<p>Unicode characters. onnx2oracle asks the original tokenizer about every one, compiles the answers into the graph, and tests the result on all of them again.</p>
+</section>
+<section>
+<h2>At full precision, search results do not move</h2>
+<table class="scores">
+<thead><tr><th scope="col">BEIR SciFact, NDCG@10</th><th scope="col">sentence-transformers</th><th scope="col">In Oracle</th><th scope="col">In Oracle, int8</th></tr></thead>
+<tbody>${retrieval}</tbody>
+</table>
+</section>
+<section>
+<h2>Rerank where the rows are</h2>
+<p>A cross-encoder reads the query and the document together. In SQL it is one more function call, and it lifts NDCG@10 on SciFact from ${rerank_before} to ${rerank_after}.</p>
+<pre><code><span class="k">SELECT</span> body, <span class="k">PREDICTION</span>(MS_MARCO_MINILM_L_6_V2
+         <span class="k">USING</span> :question <span class="k">AS</span> DATA1, body <span class="k">AS</span> DATA2) <span class="k">AS</span> score
+<span class="k">FROM</span> candidates <span class="k">ORDER BY</span> score <span class="k">DESC</span>;</code></pre>
+</section>
+<section>
+<h2>One copy of the weights, not one per session</h2>
+<dl class="weights">
+<div style="--share:1"><dt>Default</dt><dd>${memory_default} MB per session</dd><i></i></div>
+<div style="--share:${memory_ratio}"><dt>With --share-weights</dt><dd>${memory_shared} MB per session</dd><i></i></div>
+</dl>
+</section>
+<section>
+<h2>Try it on your laptop</h2>
+<pre><code><span class="dim">$$</span> pip install onnx2oracle
+<span class="dim">$$</span> onnx2oracle docker up
+<span class="dim">$$</span> onnx2oracle load all-MiniLM-L6-v2
+<span class="dim">$$</span> onnx2oracle verify</code></pre>
+<p style="margin-top:4vh"><a href="${repository}">github.com/jasperan/onnx2oracle</a></p>
+</section>
+</body>
+</html>

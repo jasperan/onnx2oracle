@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onnx2oracle: HuggingFace embeddings and rerankers inside Oracle AI Database</title>
+<meta name="description" content="Load HuggingFace embedding models and rerankers into Oracle AI Database and run them from SQL, with vectors that match the original model.">
+<meta property="og:title" content="onnx2oracle">
+<meta property="og:description" content="HuggingFace embedding models and rerankers inside Oracle AI Database, with vectors that match the original.">
+<meta property="og:image" content="${url}images/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="${url}">
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body class="home">
+<header class="wrap top">
+<a class="brand" href="index.html"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="6.5"/><path d="M12 1v22M1 12h22"/><circle cx="12" cy="12" r="2.6" fill="var(--oracle)" stroke="none"/></svg> onnx2oracle</a>
+<nav aria-label="Documentation"><a href="quickstart.html">Quickstart</a><a href="models.html">Models</a><a href="sql.html">SQL</a><a href="how-it-works.html">How it works</a><a href="benchmarks.html">Benchmarks</a><a href="${repository}">GitHub</a></nav>
+</header>
+<main>
+<div class="wrap hero">
+<h1>The same vectors, inside Oracle</h1>
+<div>
+<p>onnx2oracle loads HuggingFace embedding models and rerankers into Oracle AI Database, where plain SQL runs them. Text never leaves the database, and every vector matches the original model.</p>
+<div class="actions">
+<button class="copy" data-copy="pip install onnx2oracle">pip install onnx2oracle <span>Copy</span></button>
+<a href="quickstart.html">Quickstart</a>
+</div>
+</div>
+</div>
+
+<div class="plot"><div class="wrap">
+<div class="ends"><p>onnx2oracle, in Oracle <b>cosine ${oracle_cosine}</b></p><p>onnxruntime-extensions <b>cosine ${extensions_cosine}</b></p></div>
+<div class="sheets">
+${extensions_plot}
+${oracle_plot}
+<input type="range" min="0" max="100" value="50" step="0.5" aria-label="Compare onnx2oracle, on the left, with onnxruntime-extensions, on the right">
+</div>
+<p class="legend"><span class="o"><i></i>Original model</span><span class="r"><i></i>Converted model</span><span class="b"><i></i>Both agree</span><q lang="de">“${sentence}” in all-MiniLM-L12-v2, 128 of 384 dimensions</q></p>
+</div></div>
+
+<section class="wrap">
+<h2>One command, then it is SQL</h2>
+<p>Tokenizer, transformer and pooling become a single ONNX graph that Oracle runs next to your rows. Settings are read from the model’s repository, and the graph is compared with the original before it is loaded. <a href="sql.html">SQL recipes for triggers, indexes and reranking</a></p>
+<div class="pair">
+<div><h3>Load a model</h3>
+<pre><code><span class="dim">$$</span> onnx2oracle load all-MiniLM-L6-v2
+<span class="ok">✓</span> sentence-transformers/all-MiniLM-L6-v2
+  <span class="dim">384 dims, mean pooling, normalized, max 256 tokens</span>
+<span class="ok">✓</span> Connected to app@db:1521/FREEPDB1
+<span class="ok">✓</span> Built and checked against the original model
+<span class="ok">✓</span> Registered ALL_MINILM_L6_V2</code></pre></div>
+<div><h3>Search with it</h3>
+<pre><code><span class="k">SELECT</span> body
+<span class="k">FROM</span>   articles
+<span class="k">ORDER BY</span> <span class="k">VECTOR_DISTANCE</span>(
+  embedding,
+  <span class="k">VECTOR_EMBEDDING</span>(
+    ALL_MINILM_L6_V2 <span class="k">USING</span> :question <span class="k">AS DATA</span>),
+  COSINE)
+<span class="k">FETCH FIRST</span> 10 <span class="k">ROWS ONLY</span>;</code></pre></div>
+</div>
+</section>
+
+<section class="wrap split">
+<div>
+<h2>English hides the problem</h2>
+<p>The transformer is easy to copy. The tokenizer in front of it is not, and when it is slightly wrong nothing fails: you get a vector of the right length for a different sentence.</p>
+<div class="tokens"><p>The model expects</p><div lang="de">${tokens}</div><p>onnxruntime-extensions sends, by default</p><div lang="de">${extensions_tokens}</div></div>
+<p>onnx2oracle compiles the model’s own tokenizer and tests it on all 1,112,063 Unicode characters. <a href="how-it-works.html">How it works</a></p>
+</div>
+<div>
+<table class="drift">
+<thead><tr><th scope="col">Same sentence in</th><th scope="col">Distance from the original</th><th scope="col">onnxruntime-extensions</th><th scope="col">Oracle’s prebuilt</th><th scope="col">onnx2oracle</th></tr></thead>
+<tbody>${drift}</tbody>
+</table>
+<p class="legend"><span class="r"><i></i>onnxruntime-extensions</span><span class="b"><i></i>Oracle’s prebuilt model</span></p>
+<p class="note">Cosine similarity to all-MiniLM-L12-v2 on HuggingFace, all three embedded in Oracle. It is an English model; for other languages, load a multilingual one.</p>
+</div>
+</section>
+
+<section class="wrap split">
+<div>
+<h2>At full precision, search results do not move</h2>
+<p>5,183 scientific abstracts and 300 queries from BEIR SciFact, embedded and searched in SQL, next to the same models in sentence-transformers. The score is NDCG@10. In fp32 the ten best documents are the same, in the same order, for every query.</p>
+<p>Adding a reranker, also in SQL, lifts all-MiniLM-L6-v2 from ${rerank_before} to ${rerank_after}. <a href="benchmarks.html">All benchmarks</a></p>
+</div>
+<table class="scores">
+<thead><tr><th scope="col">Model</th><th scope="col">sentence-transformers</th><th scope="col">In Oracle</th><th scope="col">In Oracle, int8</th></tr></thead>
+<tbody>${retrieval}</tbody>
+</table>
+</section>
+
+<section class="wrap split">
+<div>
+<h2>One copy of the weights, not one per session</h2>
+<p>By default every database session loads its own copy of a model. Add <code>--share-weights</code> and all sessions read one copy in shared memory. No access to the database server is needed. <a href="production.html#one-copy-of-the-weights">Running in production</a></p>
+</div>
+<dl class="weights">
+<div style="--share:1"><dt>Default</dt><dd>${memory_default} MB per session</dd><i></i></div>
+<div style="--share:${memory_ratio}"><dt>With --share-weights</dt><dd>${memory_shared} MB per session</dd><i></i></div>
+</dl>
+</section>
+
+<section class="wrap split">
+<div>
+<h2>Bring your own model</h2>
+<p>Twelve presets are pinned and tested. Any other repository with a supported tokenizer loads by name: BERT, MPNet, BGE, GTE, Nomic, XLM-RoBERTa, multilingual E5, RoBERTa and DeBERTa families. BGE-M3, 2.3 GB as published, fits the free edition of the database in int8. What cannot be reproduced is refused, with the reason. <a href="models.html">Models</a></p>
+</div>
+<pre><code><span class="dim">$$</span> onnx2oracle load thenlper/gte-small
+<span class="dim">$$</span> onnx2oracle load cross-encoder/ms-marco-TinyBERT-L2-v2
+<span class="dim">$$</span> onnx2oracle load BAAI/bge-m3 --precision int8 --max-length 512
+<span class="dim">$$</span> onnx2oracle verify</code></pre>
+</section>
+
+<section class="wrap split">
+<div><h2>Before you choose it</h2></div>
+<dl class="facts">
+<dt>Release</dt><dd>Oracle AI Database 23ai or 26ai. The exact BERT tokenizer needs 23.26.3; before that, only English and Western European text matches. Shared weights need 23.26.1. Tested on Free and on Autonomous AI Database Free.</dd>
+<dt>Speed</dt><dd>Models run on the database’s CPUs. Two of them embed about ${embed_rate} scientific abstracts per second with all-MiniLM-L6-v2, and rerank 20 in about ${rerank_seconds} seconds. <a href="benchmarks.html#speed">Benchmarks</a></dd>
+<dt>Not supported</dt><dd>ModernBERT and Qwen tokenizers, max or last-token pooling, image models.</dd>
+<dt>Alternatives</dt><dd>Oracle’s prebuilt all-MiniLM-L12-v2, for Western European text and with Oracle’s support. OML4Py, which also converts image models. A GPU service, for large models.</dd>
+<dt>License</dt><dd>MIT. Models keep their own licenses. An independent project, not an Oracle product.</dd>
+</dl>
+</section>
+</main>
+<footer><div class="wrap"><span>onnx2oracle ${version}, MIT license</span><a href="${repository}">GitHub</a><a href="https://pypi.org/project/onnx2oracle/">PyPI</a><a href="troubleshooting.html">Troubleshooting</a><a href="${repository}/blob/main/CHANGELOG.md">Changelog</a><a href="slides.html">Slides</a><a href="llms.txt">llms.txt</a></div></footer>
+</body>
+</html>

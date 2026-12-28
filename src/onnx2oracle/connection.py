@@ -45,7 +45,7 @@ class DSN:
         rest = m.group("rest")
         idx = rest.rfind("@")
         while idx >= 0:
-            candidate = rest[idx + 1:]
+            candidate = rest[idx + 1 :]
             tail = re.match(r"^(?P<host>[^:/]+):(?P<port>\d+)/(?P<service>.+)$", candidate)
             if tail:
                 return cls(
@@ -59,7 +59,7 @@ class DSN:
 
         idx = rest.rfind("@")
         if 0 <= idx < len(rest) - 1:
-            connect_string = rest[idx + 1:]
+            connect_string = rest[idx + 1 :]
             return cls(
                 user=user,
                 password=rest[:idx],
@@ -91,14 +91,22 @@ class DSN:
         return f"{self.user}@{self.host}:{self.port}/{self.service}"
 
     def connect(self, tcp_connect_timeout: int = DEFAULT_CONNECT_TIMEOUT) -> oracledb.Connection:
-        """Open a python-oracledb connection to this DSN."""
+        """Open a python-oracledb connection to this DSN.
+
+        ``TNS_ADMIN`` names the directory of ``tnsnames.ora``. If it is an unzipped wallet, as Autonomous Database
+        asks for, ``ORACLE_WALLET_PASSWORD`` opens it.
+        """
         import oracledb
 
+        directory = os.environ.get("TNS_ADMIN")
         return oracledb.connect(
             user=self.user,
             password=self.password,
             dsn=self.to_oracle_dsn(),
             tcp_connect_timeout=tcp_connect_timeout,
+            config_dir=directory,
+            wallet_location=directory if directory and Path(directory, "ewallet.pem").is_file() else None,
+            wallet_password=os.environ.get("ORACLE_WALLET_PASSWORD"),
         )
 
 

@@ -1,7 +1,7 @@
 // Package run builds the argv/env for invoking the real onnx2oracle CLI.
 //
 // The subcommand and flag spellings here are taken from src/onnx2oracle/cli.py
-// and cross-checked against `onnx2oracle load --help`. Nothing is guessed.
+// and cross-checked against `onnx2oracle load --help`.
 //
 // The password rides in the environment (ORACLE_DSN), never in argv: connection.py's
 // resolve_dsn() reads ORACLE_DSN before it ever prompts, so a full DSN in the
@@ -48,7 +48,6 @@ type LoadRequest struct {
 	Name      string
 	Task      string
 	Pooling   string
-	Dims      int
 	MaxLength int
 	NormaliZe *bool
 	Force     bool
@@ -69,9 +68,6 @@ func Load(d dsn.DSN, binary string, r LoadRequest) Invocation {
 	}
 	if r.Pooling != "" {
 		argv = append(argv, "--pooling", r.Pooling)
-	}
-	if r.Dims > 0 {
-		argv = append(argv, "--dims", strconv.Itoa(r.Dims))
 	}
 	if r.MaxLength > 0 {
 		argv = append(argv, "--max-length", strconv.Itoa(r.MaxLength))

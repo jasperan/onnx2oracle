@@ -1,13 +1,13 @@
 [project]
 name = "onnx2oracle"
 dynamic = ["version"]
-description = "Load ONNX embedding and reranker models into Oracle AI Database with one command"
+description = "Run HuggingFace embedding and reranker models inside Oracle AI Database, with verified parity"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "jasperan", email = "23caj23@gmail.com" }]
-keywords = ["oracle", "onnx", "embeddings", "vector-search", "ai"]
+keywords = ["oracle", "onnx", "embeddings", "reranker", "vector-search", "sentence-transformers", "rag"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -19,22 +19,23 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-  "typer>=0.12",
+  "typer>=0.16",
   "rich>=13.7",
   "oracledb>=2.5",
-  "onnx>=1.16",
-  "onnxruntime>=1.18",
-  "onnxruntime-extensions>=0.11",
-  "transformers>=4.40,<5",
-  "huggingface-hub>=0.23",
+  "onnx>=1.17",
+  "onnxruntime>=1.20",
+  "onnxruntime-extensions>=0.15",
+  "tokenizers>=0.21,<1",  # 1.0 removed the pre-tokenizer and normalizer API that the graphs are compiled from
+  "huggingface-hub>=0.25",
   "numpy>=1.26",
   "tomli>=2.0; python_version<'3.11'",
 ]
 
 [project.optional-dependencies]
 export = [
-  # 2.9 made torch.onnx.export default to the dynamo exporter; transformers.onnx needs the TorchScript one.
-  "torch>=2.2,<2.9",
+  # Only for repositories that publish no ONNX file.
+  "torch>=2.6",
+  "transformers>=4.48",
 ]
 dev = [
   "pytest>=8.0",
@@ -43,7 +44,6 @@ dev = [
   "pyright>=1.1",
   "build>=1.2",
   "twine>=5.0",
-  "testcontainers[oracle]>=4.0",
 ]
 
 [project.scripts]
@@ -83,13 +83,3 @@ markers = [
   "integration: requires a running Oracle AI Database Free container",
   "slow: slow tests (HF downloads), skip with `-m 'not slow'`",
 ]
-
-[tool.uv]
-
-[[tool.uv.index]]
-name = "pytorch-cu124"
-url = "https://download.pytorch.org/whl/cu124"
-explicit = true
-
-[tool.uv.sources]
-torch = { index = "pytorch-cu124" }

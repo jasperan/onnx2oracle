@@ -25,7 +25,7 @@ def test_trailing_newline_rejected():
 
 
 def test_empty_and_overlong_rejected():
-    for bad in ["", "A" * 129]:
+    for bad in ["", "A" * 124]:
         with pytest.raises(ValueError):
             validate_oracle_name(bad)
-    assert validate_oracle_name("A" * 128) == "A" * 128
+    assert validate_oracle_name("A" * 123) == "A" * 123

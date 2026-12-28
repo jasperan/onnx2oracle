@@ -1,371 +1,268 @@
+"""The command line, end to end: HuggingFace repository on disk, fake Oracle that runs the model."""
+
 import json
 
 import pytest
-from rich.console import Console
 from typer.testing import CliRunner
 
 import onnx2oracle.cli as cli
-from onnx2oracle.preflight import PreflightCheck, PreflightResult
-from onnx2oracle.presets import PRESETS
-from onnx2oracle.verify import VerifyResult
+import onnx2oracle.cli_docker as cli_docker
+from onnx2oracle import __version__
 
-from ._fake_oracle import FakeOracle, isolate_cli
+from ._fake_oracle import DSN_ARGS, FakeOracle, isolate_cli, oracle_error
+from ._models import COMMIT, FakeHub, unigram_tokenizer, wordpiece_tokenizer
 
 runner = CliRunner()
 
 
 @pytest.fixture
-def cli_env(monkeypatch, tmp_path):
-    """Detach the CLI from the developer's ORACLE_* variables, config file and terminal width."""
+def env(monkeypatch, tmp_path):
     return isolate_cli(monkeypatch, tmp_path)
 
 
-def test_cli_help_succeeds():
-    result = runner.invoke(cli.app, ["--help"])
-    assert result.exit_code == 0
-    assert "onnx2oracle" in result.stdout.lower()
+@pytest.fixture
+def db(env, monkeypatch, tmp_path):
+    hub = FakeHub(tmp_path / "hub").install(monkeypatch)
+    hub.add("org/embedder", wordpiece_tokenizer())
+    hub.add("org/ranker", unigram_tokenizer(), reranker=True)
+    return FakeOracle().install(monkeypatch)
 
 
-def test_presets_command_lists_all(monkeypatch):
-    monkeypatch.setattr(cli, "console", Console(width=200))
-    result = runner.invoke(cli.app, ["presets"])
-    assert result.exit_code == 0
-    for name in [
-        "all-MiniLM-L6-v2",
-        "all-MiniLM-L12-v2",
-        "all-mpnet-base-v2",
-        "bge-small-en-v1.5",
-        "nomic-embed-text-v1",
-        "ms-marco-MiniLM-L-6-v2",
-        "ms-marco-MiniLM-L-12-v2",
-    ]:
-        assert name in result.stdout
-    assert "reranker" in result.stdout
-    assert "embedding" in result.stdout
+def run(*args: str, code: int = 0) -> str:
+    result = runner.invoke(cli.app, list(args))
+    assert result.exit_code == code, result.output
+    return result.output
 
 
-def test_rerank_command_requires_doc():
-    result = runner.invoke(
-        cli.app, ["rerank", "--name", "MS_MARCO_MINILM_L_6_V2", "--query", "hi"]
-    )
-    assert result.exit_code != 0
+# --- The main path ---------------------------------------------------------------------------------------
 
 
-def test_rerank_command_rejects_unsafe_model_name(monkeypatch):
-    result = runner.invoke(
-        cli.app,
-        [
-            "rerank",
-            "--name", "bad-name!",
-            "--query", "hi",
-            "--doc", "doc1",
-            "--dsn", "system/pw@localhost:1521/FREEPDB1",
-        ],
-    )
-    assert result.exit_code != 0
+def test_load_verify_list_embed_drop(db):
+    output = run("load", "org/embedder", *DSN_ARGS)
+    assert "8 dims, mean pooling, normalized, max 32 tokens, fp32" in output
+    assert "SELECT VECTOR_EMBEDDING(EMBEDDER USING 'hello world' AS DATA) FROM dual" in output
+    assert "matches the original model" in run("verify", "--name", "EMBEDDER", *DSN_ARGS)
+    assert f"org/embedder@{COMMIT[:7]}" in run("list", *DSN_ARGS)
+    records = json.loads(run("embed", "the cat", "paris", "--name", "EMBEDDER", "--json", *DSN_ARGS))
+    assert [(r["text"], r["dims"], len(r["embedding"])) for r in records] == [("the cat", 8, 8), ("paris", 8, 8)]
+    assert records[0]["norm"] == pytest.approx(1, abs=1e-5)
+    run("drop", "EMBEDDER", *DSN_ARGS)
+    assert "No ONNX models" in run("list", *DSN_ARGS)
+    assert db.open_connections == 0
 
 
-def test_rerank_command_orders_by_score(monkeypatch):
-    captured: dict[str, object] = {}
-
-    def fake_score_pairs(_dsn, model_name, query, docs):
-        captured["model_name"] = model_name
-        captured["query"] = query
-        captured["docs"] = list(docs)
-        return [(2.5, docs[1]), (-1.0, docs[0])]
-
-    monkeypatch.setattr(cli, "_score_pairs", fake_score_pairs)
-
-    result = runner.invoke(
-        cli.app,
-        [
-            "rerank",
-            "--name", "MS_MARCO_MINILM_L_6_V2",
-            "--query", "what is panda?",
-            "--doc", "pandas eat bamboo",
-            "--doc", "the eiffel tower",
-            "--dsn", "system/pw@localhost:1521/FREEPDB1",
-        ],
-    )
-
-    assert result.exit_code == 0, result.stdout
-    assert captured["model_name"] == "MS_MARCO_MINILM_L_6_V2"
-    assert captured["query"] == "what is panda?"
-    assert captured["docs"] == ["pandas eat bamboo", "the eiffel tower"]
+def test_load_and_use_a_reranker(db):
+    assert "PREDICTION(RANKER" in run("load", "org/ranker", *DSN_ARGS)
+    args = ["rerank", "--name", "RANKER", "-q", "cat", "-d", "paris", "-d", "the cat sat", *DSN_ARGS]
+    ranked = json.loads(run(*args, "--json"))
+    assert ranked == sorted(ranked, key=lambda item: -item["score"])
+    assert {item["document"] for item in ranked} == {"paris", "the cat sat"}
+    assert "matches the original model" in run("verify", "--name", "RANKER", *DSN_ARGS)
 
 
-def test_load_rejects_invalid_task():
-    result = runner.invoke(
-        cli.app,
-        [
-            "load",
-            "--from-huggingface", "cross-encoder/ms-marco-MiniLM-L-6-v2",
-            "--task", "summarization",
-            "--dsn", "system/pw@localhost:1521/FREEPDB1",
-        ],
-    )
-    assert result.exit_code != 0
-    assert "embedding" in result.stdout
-    assert "reranker" in result.stdout
+def test_the_name_can_be_left_out_when_there_is_only_one_candidate(db):
+    assert "No embedding model is registered" in run("embed", "cat", *DSN_ARGS, code=1)
+    assert "no model to verify" in run("verify", *DSN_ARGS, code=1)
+    run("load", "org/embedder", *DSN_ARGS)
+    run("load", "org/ranker", *DSN_ARGS)
+    assert "8 dims" in run("embed", "cat", *DSN_ARGS)
+    assert "the cat sat" in run("rerank", "-q", "cat", "-d", "the cat sat", *DSN_ARGS)
+    assert run("verify", *DSN_ARGS).count("matches the original model") == 2
+    run("load", "org/embedder", "--name", "SECOND", *DSN_ARGS)
+    assert "choose one with --name: EMBEDDER, SECOND" in run("embed", "cat", *DSN_ARGS, code=1)
 
 
-def test_load_requires_preset_or_from_hf():
-    result = runner.invoke(cli.app, ["load"])
-    assert result.exit_code != 0
+def test_verify_checks_every_model_before_failing(db):
+    run("load", "org/embedder", *DSN_ARGS)
+    run("load", "org/ranker", *DSN_ARGS)
+    db.models["EMBEDDER"].metadata["modelDescription"]["onnx2oracle"]["max_length"] = 24
+    output = run("verify", *DSN_ARGS, code=1)
+    assert "EMBEDDER does NOT match" in output and "RANKER matches the original model" in output
 
 
-def test_preflight_command_prints_checks(monkeypatch):
-    def fake_preflight(_dsn):
-        return PreflightResult(
-            checks=[
-                PreflightCheck("connect", True, "system@localhost:1521/FREEPDB1"),
-                PreflightCheck("DBMS_VECTOR package", True, "SYS.DBMS_VECTOR:VALID"),
-            ],
-            elapsed_ms=12,
-        )
-
-    monkeypatch.setattr(cli, "run_preflight", fake_preflight)
-
-    result = runner.invoke(cli.app, ["preflight", "--dsn", "system/pw@localhost:1521/FREEPDB1"])
-
-    assert result.exit_code == 0
-    assert "connect" in result.stdout
-    assert "SYS.DBMS_VECTOR:VALID" in result.stdout
+def test_replacing_a_shared_model_keeps_it_shared(db):
+    run("load", "org/embedder", "--share-weights", *DSN_ARGS)
+    run("load", "org/embedder", "--force", *DSN_ARGS)
+    assert db.models["EMBEDDER"].in_memory
+    run("load", "org/embedder", "--force", "--no-share-weights", *DSN_ARGS)
+    assert not db.models["EMBEDDER"].in_memory
 
 
-def test_preflight_strips_terminal_control_sequences_from_database_text(monkeypatch):
-    evil = "Oracle 23ai \x1b]52;c;QQ==\x1b\\\x1b[2J\x9b1m end"
-
-    def fake_preflight(_dsn):
-        return PreflightResult(checks=[PreflightCheck("database version", True, evil)], elapsed_ms=1)
-
-    monkeypatch.setattr(cli, "run_preflight", fake_preflight)
-
-    result = runner.invoke(cli.app, ["preflight", "--dsn", "system/pw@localhost:1521/FREEPDB1"])
-
-    assert "Oracle 23ai" in result.stdout
-    assert not any(c in result.stdout for c in "\x9b")
-    assert "\x1b]" not in result.stdout
+def test_share_weights(db):
+    assert "shared between sessions" in run("load", "org/embedder", "--share-weights", *DSN_ARGS)
+    assert json.loads(run("list", "--json", *DSN_ARGS))[0]["shared_weights"] is True
 
 
-def test_print_error_strips_terminal_control_sequences(capsys):
-    cli._print_error("ORA-1 \x1b[2J\x1b[Hgone")
-    out = capsys.readouterr().out
-    assert "gone" in out
-    assert "\x1b[2J" not in out
-    assert "\x1b[H" not in out
+def test_share_weights_on_an_old_release_fails_before_building(db, monkeypatch):
+    old = FakeOracle(shared_weights=False).install(monkeypatch)
+    assert "needs Oracle AI Database 23.26.1" in run("load", "org/embedder", "--share-weights", *DSN_ARGS, code=1)
+    assert old.models == {}
 
 
-def test_preflight_command_fails_when_a_check_fails(monkeypatch):
-    def fake_preflight(_dsn):
-        return PreflightResult(
-            checks=[PreflightCheck("VECTOR_EMBEDDING function", False, "not found")],
-            elapsed_ms=12,
-        )
-
-    monkeypatch.setattr(cli, "run_preflight", fake_preflight)
-
-    result = runner.invoke(cli.app, ["preflight", "--dsn", "system/pw@localhost:1521/FREEPDB1"])
-
-    assert result.exit_code == 1
-    assert "not found" in result.stdout
+def test_verify_explains_what_the_compat_profile_covers(db, monkeypatch):
+    FakeOracle(string_ops=False).install(monkeypatch)
+    output = run("load", "org/embedder", *DSN_ARGS)
+    assert "compat tokenizer" in output and "other scripts do not" in output
+    output = run("verify", "--name", "EMBEDDER", *DSN_ARGS)
+    assert "matches the original model" in output and "other scripts do not" in output
 
 
-def test_verify_command_fails_when_similarity_sanity_fails(monkeypatch):
-    def fake_smoke_test(_dsn, _model_name, **_kwargs):
-        return VerifyResult(
-            connected=True,
-            model_registered=True,
-            sample_embedding_dims=384,
-            sample_embedding_norm=1.0,
-            similarity_sane=False,
-            elapsed_ms=12,
-        )
-
-    monkeypatch.setattr(cli, "smoke_test", fake_smoke_test)
-
-    result = runner.invoke(cli.app, ["verify", "--dsn", "system/pw@localhost:1521/FREEPDB1"])
-
-    assert result.exit_code == 1
-    assert "Similarity sanity" in result.stdout
+def test_export_writes_a_file_and_the_statement_to_load_it(db, tmp_path):
+    target = tmp_path / "embedder.onnx"
+    output = run("export", "org/embedder", "-o", str(target))
+    assert target.stat().st_size > 1000
+    assert "file_name  => 'embedder.onnx'" in output
+    assert db.dsns == []
 
 
-def test_docker_up_no_wait_only_starts_compose(monkeypatch):
+def test_export_takes_the_same_settings_as_load(db, tmp_path):
+    options = ["--pooling", "cls", "--no-normalize", "--name", "MINE"]
+    output = run("export", "org/embedder", "-o", str(tmp_path / "m.onnx"), *options)
+    assert "cls pooling, not normalized" in output
+    assert "model_name => 'MINE'" in output
+
+
+def test_inspect_shows_what_was_detected(db):
+    output = run("inspect", "org/ranker")
+    assert "unigram" in output
+    assert "reranker" in output
+    assert db.dsns == []
+
+
+# --- Existing models -----------------------------------------------------------------------------------------
+
+
+def test_an_existing_model_is_left_alone_without_force(db):
+    run("load", "org/embedder", *DSN_ARGS)
+    before = db.models["EMBEDDER"]
+    assert "already registered with these settings" in run("load", "org/embedder", *DSN_ARGS)
+    assert db.models["EMBEDDER"] is before
+    run("load", "org/embedder", "--force", *DSN_ARGS)
+    assert db.models["EMBEDDER"] is not before
+
+
+@pytest.mark.parametrize(
+    ("args", "difference"),
+    [
+        (["org/embedder", "--precision", "int8"], "precision is fp32, not int8"),
+        (
+            ["org/embedder", "--max-length", "16", "--pooling", "cls"],
+            "max tokens is 32, not 16; pooling is mean, not cls",
+        ),
+        (["org/ranker", "--name", "EMBEDDER"], "it is a model for embedding, not reranker"),
+    ],
+)
+def test_asking_for_something_else_under_a_taken_name_is_an_error(db, args, difference):
+    """Exiting with 0 would let a deployment believe that it got what it asked for."""
+    run("load", "org/embedder", *DSN_ARGS)
+    before = db.models["EMBEDDER"]
+    assert difference in run("load", *args, *DSN_ARGS, code=1)
+    assert db.models["EMBEDDER"] is before
+
+
+def test_list_fits_a_narrow_terminal(db, monkeypatch):
+    run("load", "org/embedder", *DSN_ARGS)
+    monkeypatch.setattr(cli.console, "_width", 60)
+    output = run("list", *DSN_ARGS)
+    assert f"  org/embedder@{COMMIT[:7]}" in output.splitlines()
+
+
+# --- Errors ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["load", "nope"], "Unknown preset 'nope'"),
+        (["load", "bge-small-en-v15"], "Did you mean bge-small-en-v1.5?"),
+        (["load", "org/missing"], "no config.json"),
+        (["load", "org/embedder", "--precision", "fp16"], "--precision must be fp32 or int8"),
+        (["load", "org/ranker", "--precision", "int8"], "rerankers are fp32 only"),
+        (["load", "org/ranker", "--pooling", "cls"], "only apply to embedding models"),
+        (["load", "all-MiniLM-L6-v2", "--pooling", "cls"], "is a preset with fixed settings"),
+        (["load", "org/embedder", "--name", "lower"], "Invalid Oracle model name"),
+        (["load", "org/embedder", "--max-length", "600"], "reads at most 512 tokens"),
+        (["verify", "--name", "MISSING"], "No ONNX model called MISSING"),
+        (["embed", "x", "--name", "bad-name"], "Invalid Oracle model name"),
+        (["verify", "--target", "prod"], "--target must be 'local'"),
+    ],
+)
+def test_mistakes_get_a_message_not_a_traceback(db, args, message):
+    result = runner.invoke(cli.app, [*args, *DSN_ARGS])
+    assert result.output.count("Error") == 1
+    assert result.exit_code in (1, 2)
+    assert message in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_database_errors_come_with_a_hint(db):
+    run("load", "org/embedder", *DSN_ARGS)
+    db.errors["VECTOR_EMBEDDING"] = oracle_error("ORA-22835: Buffer too small for CLOB to CHAR conversion")
+    assert "at most 4,000 bytes" in run("embed", "x", "--name", "EMBEDDER", *DSN_ARGS, code=1)
+
+
+def test_an_empty_text_is_an_error(db):
+    run("load", "org/embedder", *DSN_ARGS)
+    assert "empty string has no embedding" in run("embed", "", "--name", "EMBEDDER", *DSN_ARGS, code=1)
+
+
+def test_text_from_the_database_cannot_drive_the_terminal(db):
+    db.connect_error = OSError("bad \x1b[2J\x1b]52;c;QQ==\x07 [bold]markup[/bold]")
+    output = run("verify", *DSN_ARGS, code=1)
+    assert "\x1b[2J" not in output
+    assert "[bold]markup[/bold]" in output
+
+
+def test_a_malformed_dsn_does_not_echo_the_password(env):
+    output = run("verify", "--dsn", "user/S3cr3t-no-host", code=2)
+    assert "Malformed DSN" in output
+    assert "S3cr3t" not in output
+
+
+# --- Which database ----------------------------------------------------------------------------------------------
+
+
+def test_the_target_flag_wins_over_the_environment(db, monkeypatch):
+    monkeypatch.setenv("ORACLE_DSN", "u/p@remote.example.com:1522/SVC")
+    run("list")
+    run("list", "--target", "local")
+    assert [dsn.host for dsn in db.dsns] == ["remote.example.com", "localhost"]
+
+
+def test_without_configuration_the_local_database_is_used(db):
+    run("list")
+    assert (db.dsns[0].user, db.dsns[0].host, db.dsns[0].port) == ("system", "localhost", 1521)
+
+
+# --- Presets, version, docker --------------------------------------------------------------------------------------
+
+
+def test_presets_json_is_machine_readable():
+    records = {record["name"]: record for record in json.loads(run("presets", "--json"))}
+    assert records["bge-small-en-v1.5"]["pooling"] == "cls"
+    assert records["ms-marco-MiniLM-L-6-v2"]["dims"] is None
+
+
+def test_version():
+    assert run("--version").strip() == run("version").strip() == f"onnx2oracle {__version__}"
+
+
+@pytest.fixture
+def compose(monkeypatch):
     calls: list[tuple[str, ...]] = []
-
-    def fake_compose(*args: str) -> int:
-        calls.append(args)
-        return 0
-
-    monkeypatch.setattr(cli, "_compose", fake_compose)
-
-    result = runner.invoke(cli.app, ["docker", "up", "--no-wait"])
-
-    assert result.exit_code == 0
-    assert calls == [("up", "-d")]
+    monkeypatch.setattr(cli_docker, "_compose", lambda *args: calls.append(args) or 0)
+    return calls
 
 
-def test_docker_up_wait_uses_bounded_sql_probe(monkeypatch):
-    calls: list[tuple[str, ...]] = []
-
-    def fake_compose(*args: str) -> int:
-        calls.append(args)
-        return 0
-
-    monkeypatch.setattr(cli, "_compose", fake_compose)
-
-    result = runner.invoke(cli.app, ["docker", "up", "--wait-timeout", "7", "--wait-interval", "2"])
-
-    assert result.exit_code == 0
-    assert calls[0] == ("up", "-d")
-    assert calls[1][:4] == ("exec", "-T", "oracle", "bash")
-    probe = calls[1][-1]
+def test_docker_up_waits_with_a_bounded_sql_probe(compose):
+    run("docker", "up", "--wait-timeout", "7", "--wait-interval", "2")
+    assert compose[0] == ("up", "-d")
+    probe = compose[1][-1]
     assert "SECONDS + 7" in probe
     assert "sleep 2" in probe
-    assert "${ORACLE_PWD:-onnx2oracle}" in probe
-    assert "sqlplus -L -S" in probe
 
 
-def test_docker_down_can_remove_volumes(monkeypatch):
-    calls: list[tuple[str, ...]] = []
-
-    def fake_compose(*args: str) -> int:
-        calls.append(args)
-        return 0
-
-    monkeypatch.setattr(cli, "_compose", fake_compose)
-
-    result = runner.invoke(cli.app, ["docker", "down", "--volumes"])
-
-    assert result.exit_code == 0
-    assert calls == [("down", "--volumes")]
-
-
-# --- presets --json -----------------------------------------------------------------------------------------------
-
-
-def test_presets_json_is_a_clean_array_with_the_documented_fields():
-    result = runner.invoke(cli.app, ["presets", "--json"])
-
-    assert result.exit_code == 0, result.output
-    records = json.loads(result.stdout)
-    assert [record["name"] for record in records] == list(PRESETS)
-    expected_keys = {
-        "name", "hf_repo", "task", "pooling", "dims", "max_length", "normalize", "oracle_name", "approx_size_mb",
-    }
-    assert all(set(record) == expected_keys for record in records)
-
-
-def test_presets_json_describes_an_embedding_preset():
-    records = {r["name"]: r for r in json.loads(runner.invoke(cli.app, ["presets", "--json"]).stdout)}
-
-    assert records["all-MiniLM-L6-v2"] == {
-        "name": "all-MiniLM-L6-v2",
-        "hf_repo": "sentence-transformers/all-MiniLM-L6-v2",
-        "task": "embedding",
-        "pooling": "mean",
-        "dims": 384,
-        "max_length": 512,
-        "normalize": True,
-        "oracle_name": "ALL_MINILM_L6_V2",
-        "approx_size_mb": 90,
-    }
-    assert records["bge-small-en-v1.5"]["pooling"] == "cls"
-
-
-def test_presets_json_has_null_embedding_fields_for_rerankers():
-    records = {r["name"]: r for r in json.loads(runner.invoke(cli.app, ["presets", "--json"]).stdout)}
-
-    assert records["ms-marco-MiniLM-L-6-v2"] == {
-        "name": "ms-marco-MiniLM-L-6-v2",
-        "hf_repo": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-        "task": "reranker",
-        "pooling": None,
-        "dims": None,
-        "max_length": 512,
-        "normalize": None,
-        "oracle_name": "MS_MARCO_MINILM_L_6_V2",
-        "approx_size_mb": 90,
-    }
-
-
-# --- --target / DSN handling -------------------------------------------------------------------------------------
-
-ORACLE_DSN_ENV = "envuser/envpw@remote.example.com:1522/ENVSVC"
-
-DB_COMMANDS = {
-    "verify": ["verify"],
-    "embed": ["embed", "hello"],
-    "rerank": ["rerank", "--query", "q", "--doc", "d", "--name", "MY_RERANKER"],
-    "load": ["load", "all-MiniLM-L6-v2"],
-}
-
-
-def _db_with_models(monkeypatch):
-    models = {"ALL_MINILM_L6_V2": "EMBEDDING", "MY_RERANKER": "REGRESSION"}
-    return FakeOracle(models).install(monkeypatch)
-
-
-@pytest.mark.parametrize("argv", DB_COMMANDS.values(), ids=DB_COMMANDS.keys())
-def test_explicit_target_local_wins_over_the_oracle_dsn_env(monkeypatch, cli_env, argv):
-    monkeypatch.setenv("ORACLE_DSN", ORACLE_DSN_ENV)
-    db = _db_with_models(monkeypatch)
-
-    runner.invoke(cli.app, [*argv, "--target", "local"])
-
-    assert {(d.host, d.port) for d in db.dsns} == {("localhost", 1521)}
-
-
-@pytest.mark.parametrize("argv", DB_COMMANDS.values(), ids=DB_COMMANDS.keys())
-def test_without_target_the_oracle_dsn_env_is_used(monkeypatch, cli_env, argv):
-    monkeypatch.setenv("ORACLE_DSN", ORACLE_DSN_ENV)
-    db = _db_with_models(monkeypatch)
-
-    runner.invoke(cli.app, argv)
-
-    assert {(d.host, d.port) for d in db.dsns} == {("remote.example.com", 1522)}
-
-
-def test_preflight_explicit_target_local_wins_over_the_oracle_dsn_env(monkeypatch, cli_env):
-    monkeypatch.setenv("ORACLE_DSN", ORACLE_DSN_ENV)
-    seen = []
-
-    def fake_preflight(dsn):
-        seen.append(dsn)
-        return PreflightResult(checks=[PreflightCheck("connect", True, "ok")], elapsed_ms=1)
-
-    monkeypatch.setattr(cli, "run_preflight", fake_preflight)
-
-    assert runner.invoke(cli.app, ["preflight", "--target", "local"]).exit_code == 0
-    assert runner.invoke(cli.app, ["preflight"]).exit_code == 0
-
-    assert [(d.host, d.port) for d in seen] == [("localhost", 1521), ("remote.example.com", 1522)]
-
-
-def test_zero_config_still_defaults_to_the_local_database(monkeypatch, cli_env):
-    db = FakeOracle().install(monkeypatch)
-
-    result = runner.invoke(cli.app, ["verify"])
-
-    assert "defaulting to --target local" in result.stdout
-    assert {(d.user, d.host, d.port) for d in db.dsns} == {("system", "localhost", 1521)}
-
-
-def test_unknown_target_is_rejected_instead_of_silently_ignored(monkeypatch, cli_env):
-    monkeypatch.setenv("ORACLE_DSN", ORACLE_DSN_ENV)
-    db = _db_with_models(monkeypatch)
-
-    result = runner.invoke(cli.app, ["verify", "--target", "prod"])
-
-    assert result.exit_code == 2
-    assert "--target must be 'local'" in result.stdout
-    assert db.events == []
-
-
-def test_malformed_dsn_is_a_clean_error_that_does_not_echo_the_secret(cli_env):
-    result = runner.invoke(cli.app, ["verify", "--dsn", "user/S3cr3t-no-host"])
-
-    assert result.exit_code == 2
-    assert "Malformed DSN" in result.stdout
-    assert "S3cr3t" not in result.output
-    assert isinstance(result.exception, SystemExit)
+def test_docker_down_can_remove_the_volume(compose):
+    run("docker", "up", "--no-wait")
+    run("docker", "down", "--volumes")
+    assert compose == [("up", "-d"), ("down", "--volumes")]

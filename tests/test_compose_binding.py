@@ -37,7 +37,4 @@ def test_published_ports_are_bound_to_loopback_in_both_copies():
             # form has no host address and therefore listens on every interface.
             parts = value.split(":")
             if len(parts) == 2 and all(part.isdigit() for part in parts):
-                raise AssertionError(
-                    f"{path.name} publishes {value!r} without a host address; use "
-                    f"'127.0.0.1:{value}'"
-                )
+                raise AssertionError(f"{path.name} publishes {value!r} without a host address; use '127.0.0.1:{value}'")
