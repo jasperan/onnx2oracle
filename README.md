@@ -117,6 +117,7 @@ repeat them.
 |[`ms-marco-MiniLM-L-6-v2`](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2)|512|93 MB|English|Apache 2.0|
 |[`ms-marco-MiniLM-L-12-v2`](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L12-v2)|512|135 MB|English|Apache 2.0|
 |[`mxbai-rerank-xsmall-v1`](https://huggingface.co/mixedbread-ai/mxbai-rerank-xsmall-v1)|512|289 MB|English|Apache 2.0|
+|[`tool-output-reranker`](https://huggingface.co/jasperan/tool-output-reranker-ONNX-int8)|512|25 MB|English|Apache 2.0|
 
 <!-- /generated -->
 
@@ -133,6 +134,9 @@ BGE-M3 is 2.3 GB as published. In `int8` it is 575 MB and runs in the free editi
 
 - **Reranks in SQL.** Cross-encoders run through `PREDICTION`, so both stages of retrieval stay in the database.
   [Recipe](https://jasperan.github.io/onnx2oracle/sql.html#rerank)
+- **Finds the lines that matter in tool output.** [`tool-output-reranker`](https://huggingface.co/jasperan/tool-output-reranker)
+  is a 25 MB reranker for coding agents, made by the author of this project.
+  [Try it in the browser](https://huggingface.co/spaces/jasperan/tool-output-reranker-demo), or `onnx2oracle load tool-output-reranker`.
 - **Shares weights between sessions.** `--share-weights` keeps one copy in memory instead of one per connection, without
   access to the database server. [Details](https://jasperan.github.io/onnx2oracle/production.html#one-copy-of-the-weights)
 - **Shrinks models.** `--precision int8` takes a quarter of the space and doubles the speed. `load` measures what it costs

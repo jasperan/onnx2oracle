@@ -23,6 +23,7 @@ Each preset is pinned to a commit and verified inside a live database. Models ke
 |[`ms-marco-MiniLM-L-6-v2`](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2)|512|93 MB|English|Apache 2.0|
 |[`ms-marco-MiniLM-L-12-v2`](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L12-v2)|512|135 MB|English|Apache 2.0|
 |[`mxbai-rerank-xsmall-v1`](https://huggingface.co/mixedbread-ai/mxbai-rerank-xsmall-v1)|512|289 MB|English|Apache 2.0|
+|[`tool-output-reranker`](https://huggingface.co/jasperan/tool-output-reranker-ONNX-int8)|512|25 MB|English|Apache 2.0|
 
 <!-- /generated -->
 
@@ -32,6 +33,10 @@ Three starting points:
 - **Other languages:** `multilingual-e5-small`. The English models can encode other languages, but were not trained on
   them.
 - **Better ordering of results:** add `ms-marco-MiniLM-L-6-v2`, a reranker.
+
+For the output of a coding agent's tools, such as test logs, diffs and files, there is
+[`tool-output-reranker`](https://huggingface.co/jasperan/tool-output-reranker), by the author of onnx2oracle. It scores
+single lines against what the agent is looking for.
 
 ## Any other model
 
@@ -70,4 +75,5 @@ onnx2oracle load bge-small-en-v1.5 --precision int8
 `int8` stores weights in 8 bits. The model shrinks to about a quarter and embeds about twice as fast.
 [The benchmarks](benchmarks.md) show what that costs. For MiniLM, BGE and E5 the average quality barely moves, but individual
 rankings do: almost no query returns the same ten documents in the same order. `all-mpnet-base-v2` gets clearly worse. `load` measures the distance to full precision for your model and warns when it is large. Vectors from the two precisions should not be
-mixed in one column. Rerankers stay in full precision, because their scores would move by several points.
+mixed in one column. `--precision int8` is not for rerankers, because their scores
+would move by several points. `tool-output-reranker` is published in 8 bits and was checked that way by its author.

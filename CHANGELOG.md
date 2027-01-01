@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- New preset: `tool-output-reranker`, a 25 MB reranker that finds the lines that matter in the output of a coding agent's
+  tools. Its published file is already in 8 bits, and scores in the database equal the original's.
+- Fixed: with ONNX Runtime 1.27 or later, `load --precision int8` failed for some models, and `verify` reported correct
+  int8 models as different. Those versions calculate int8 differently from the runtime inside Oracle, so onnx2oracle now
+  installs an earlier one, and sympy, which that version needs for int8.
+
 ## 0.3.0
 
 **Load your models again after upgrading, and re-embed your columns.** Earlier versions tokenized some text differently

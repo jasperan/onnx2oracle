@@ -156,6 +156,14 @@ PRESETS: dict[str, ModelSpec] = {
         revision="b5c6e9da73abc3711f593f705371cdbe9e0fe422",
         approx_size_mb=289,
     ),
+    "tool-output-reranker": RerankerSpec(
+        # The publisher's file is already in 8 bits with its operators fused, so it is loaded as it is.
+        hf_repo="jasperan/tool-output-reranker-ONNX-int8",
+        oracle_name="TOOL_OUTPUT_RERANKER",
+        max_length=512,
+        revision="5f6dadf0bb16b27222b0a940e568fc525e53afc0",
+        approx_size_mb=25,
+    ),
 }
 
 
